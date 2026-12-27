@@ -1,0 +1,37 @@
+namespace aeros
+
+test "pages count back from the newest line" {
+    let all = ["l$i" for i in 0..250]
+    let (first, more) = page_of(all, 0)
+    assert first.len() == 100 && first[0] == "l150" && first[99] == "l249" && more
+    let (last, end) = page_of(all, 2)
+    assert last.len() == 50 && last[0] == "l0" && !end
+    let (none, _) = page_of(all, 3)
+    assert none.is_empty()
+}
+
+test "syslog lines are matched by tag, not by mention" {
+    let text = "Dec 27 cron.info crond[22]: run\nDec 27 user.info app: crond is fine\nDec 27 daemon.info crond: start\n"
+    assert syslog_lines(text, "crond").len() == 2
+}
+
+test "an OpenRC service reads its own file first" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/var/log/web.log", "one\ntwo\n")?
+        put("/var/log/messages", "Dec 27 daemon.info ntpd[4]: sync\n")?
+        let web = read_logs(.OpenRc, "web", 0)
+        assert web.source == "/var/log/web.log" && web.lines == ["one", "two"] && web.error is .None
+        let ntpd = read_logs(.OpenRc, "ntpd", 0)
+        assert ntpd.source == "/var/log/messages" && ntpd.lines.len() == 1
+        assert read_logs(.OpenRc, "ghost", 0).error is .Some(_)
+    }
+}
+
+test "only the end of a large file is read, from a whole line" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/var/log/big.log", "0123456789abcdef\n".repeat(60_000))?
+        let page = read_logs(.OpenRc, "big", 99)
+        assert page.page == LOG_LAST_PAGE && page.lines.len() == 100 && !page.older
+        for l in page.lines { assert l == "0123456789abcdef" }
+    }
+}
