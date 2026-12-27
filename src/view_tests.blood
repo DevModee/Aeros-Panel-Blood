@@ -1,0 +1,28 @@
+namespace aeros
+
+test "bars have twenty cells and round like the Node.js panel" {
+    assert ascii_bar(0) == "[--------------------]"
+    assert ascii_bar(260) == "[=====---------------]"
+    assert ascii_bar(1000) == "[====================]"
+    assert ascii_bar(5000) == "[====================]"
+}
+
+test "numbers are shown in the units the panel uses" {
+    assert show_bytes(28_416_000) == "27.0 MB"
+    assert show_bytes(512) == "0.5 KB"
+    assert show_duration_ms(1_234) == "1.2 s"
+    assert show_seconds(302_400) == "3d 12h"
+    assert show_micros(4_070) == "4.07 ms"
+}
+
+test "log lines are escaped" {
+    let p = Page {
+        view: .Projects,
+        init: .Demo,
+        services: [ServiceRow { name: "web", state: "active" }],
+        logs: .Some(LogPage { service: "web", lines: ["<img src=x onerror=alert(1)>"] }),
+    }
+    let html = render(p)
+    assert !html.contains("<img src=x")
+    assert html.contains("&lt;img src=x")
+}

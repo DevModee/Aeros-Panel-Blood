@@ -1,0 +1,290 @@
+/// The pages, rendered on the server with the look of the Node.js panel. No script is sent.
+namespace aeros
+
+@derive(Copy, Eq)
+pub enum View {
+    Dashboard,
+    Projects,
+    Monitor,
+}
+
+pub struct Page {
+    pub view: View
+    pub init: InitSystem
+    pub os_name: str = ""
+    pub sensors: Sensors = Sensors {}
+    pub services: Vec<ServiceRow> = []
+    pub logs: Option<LogPage> = .None
+    pub monitor_url: str = ""
+    pub health: Option<Health> = .None
+    pub monitor_error: Option<str> = .None
+    pub auto_refresh: bool = false
+    /// Resident memory of this process, when the host reports it.
+    pub own_rss: Option<u64> = .None
+    pub started_ns: u64 = 0
+}
+
+pub fn esc(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+/// `28416000` as `27.1 MB` (1 MB = 1024 * 1024 bytes, as `systemctl` and the Node.js panel print it).
+pub fn show_bytes(n: u64) -> str {
+    let units = ["KB", "MB", "GB", "TB"]
+    let size: u64 = 1024
+    let at: u64 = 0
+    while at < 3 && n >= size * 1024 { size *= 1024; at += 1 }
+    tenths(n * 10 / size, units[at])
+}
+
+priv fn tenths(n: u64, unit: str) -> str { "${n / 10}.${n % 10} $unit" }
+
+pub fn show_duration_ms(ms: u64) -> str {
+    let s = ms / 1000
+    if ms < 60_000 { return "${s}.${ms % 1000 / 100} s" }
+    show_seconds(s)
+}
+
+pub fn show_seconds(s: u64) -> str {
+    if s < 3_600 { return "${s / 60}m ${s % 60}s" }
+    if s < 86_400 { return "${s / 3_600}h ${s % 3_600 / 60}m" }
+    "${s / 86_400}d ${s % 86_400 / 3_600}h"
+}
+
+pub fn show_micros(us: u64) -> str { "${us / 1000}.${two(us % 1000 / 10)} ms" }
+
+priv const VERSION: str = "v0.1.0"
+
+// Lucide icons (ISC), the set the Node.js panel uses.
+priv const ICON_TERMINAL: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M12 19h8M4 17l6-6-6-6\"/></svg>"
+priv const ICON_FOLDER: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M18 19a5 5 0 0 1-5-5v8M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.900a2 2 0 0 1 1.690.900l.810 1.200a2 2 0 0 0 1.670.900H20a2 2 0 0 1 2 2v5\"/><circle cx=13 cy=12 r=2 /><circle cx=20 cy=19 r=2 /></svg>"
+priv const ICON_ACTIVITY: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M22 12h-2.480a2 2 0 0 0-1.930 1.460l-2.350 8.360a.250.250 0 0 1-.480 0L9.240 2.180a.250.250 0 0 0-.480 0l-2.350 8.360A2 2 0 0 1 4.490 12H2\"/></svg>"
+priv const ICON_CPU: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M12 20v2M12 2v2M17 20v2M17 2v2M2 12h2M2 17h2M2 7h2M20 12h2M20 17h2M20 7h2M7 20v2M7 2v2\"/><rect x=4 y=4 width=16 height=16 rx=2 /><rect x=8 y=8 width=8 height=8 rx=1 /></svg>"
+priv const ICON_THERMOMETER: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M14 4v10.540a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z\"/></svg>"
+priv const ICON_SERVER: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><rect width=20 height=8 x=2 y=2 rx=2 /><rect width=20 height=8 x=2 y=14 rx=2 /><path d=\"M6 6h.010M6 18h.010\"/></svg>"
+priv const ICON_REFRESH: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M3 12a9 9 0 0 1 9-9 9.750 9.750 0 0 1 6.740 2.740L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.750 9.750 0 0 1-6.740-2.740L3 16M8 16H3v5\"/></svg>"
+
+/// `[=====---------------]`, twenty cells, rounded as the Node.js panel rounds them.
+pub fn ascii_bar(permille: u64) -> str {
+    let filled = (std.num.min(permille, 1000) * 20 + 500) / 1000
+    let out = std.text.with_capacity(22)
+    out.push("[")
+    for i in 0..20 { out.push(if i < filled { "=" } else { "-" }) }
+    out.push("]")
+    out
+}
+
+priv fn upper(text: str) -> str { esc(std.text.ascii_upper_str(text)) }
+
+priv fn state_color(state: str) -> str {
+    if running(state) { return "green" }
+    if state == "failed" || state == "crashed" || state == "not-found" { return "red" }
+    "faint"
+}
+
+priv fn badge_class(state: str) -> str {
+    if running(state) { return "badge on" }
+    if state == "unknown" { return "badge off" }
+    "badge"
+}
+
+/// Address of the current view, so a refresh lands on the same service and log page.
+priv fn here(p: Page, auto: bool) -> str {
+    match p.view {
+        .Dashboard => if auto { "/?auto=1" } else { "/" },
+        .Projects => if p.logs is .Some(l) { log_link(l.service, l.page, auto) } else if auto { "/projects?auto=1" } else { "/projects" },
+        .Monitor => "/monitor",
+    }
+}
+
+priv fn log_link(service: str, page: u64, auto: bool) -> str {
+    let q = "/projects?service=$service"
+    if page > 0 { q.push("&amp;page=$page") }
+    if auto { q.push("&amp;auto=1") }
+    q
+}
+
+pub fn render(p: Page) -> str {
+    let out = std.text.with_capacity(24 * 1024)
+    out.push("<!doctype html><html lang=en><head><meta charset=utf-8><title>AEROS // ${view_name(p.view)}</title>")
+    out.push("<meta name=viewport content=\"width=device-width,initial-scale=1\">")
+    if p.auto_refresh { out.push("<meta http-equiv=refresh content=\"5;url=${here(p, true)}\">") }
+    out.push("<link rel=icon href=/favicon.svg type=image/svg+xml><link rel=stylesheet href=/style.css></head><body>")
+    let body = std.text.with_capacity(16 * 1024)
+    match p.view {
+        .Dashboard => render_dashboard(mut body, p),
+        .Projects => render_projects(mut body, p),
+        .Monitor => render_monitor(mut body, p),
+    }
+    // The sidebar shows the build time, so it is written after the page body.
+    render_sidebar(mut out, p)
+    out.push("<main>")
+    out.push(body)
+    out.push("</main></body></html>")
+    out
+}
+
+priv fn view_name(v: View) -> str {
+    match v {
+        .Dashboard => "DASHBOARD",
+        .Projects => "PROJECTS",
+        .Monitor => "MONITOR",
+    }
+}
+
+priv fn nav_item(mut out: str, current: View, view: View, href: str, icon: str) {
+    let on = if current == view { " aria-current=page" } else { "" }
+    out.push("<li><a href=$href$on>$icon<span>${view_name(view)}</span></a></li>")
+}
+
+priv fn render_sidebar(mut out: str, p: Page) {
+    let mode = if p.init is .Demo { "DEMO" } else { "ONLINE" }
+    out.push("<aside><div class=brand><img src=/logo.svg alt=\"\" width=40 height=40><div><h1>AEROS</h1><p>$VERSION // $mode</p></div></div><nav aria-label=Main><ul>")
+    nav_item(mut out, p.view, .Dashboard, "/", ICON_TERMINAL)
+    nav_item(mut out, p.view, .Projects, "/projects", ICON_FOLDER)
+    nav_item(mut out, p.view, .Monitor, "/monitor", ICON_ACTIVITY)
+    out.push("</ul></nav><div class=who><dl><dt>RUNTIME</dt><dd>BLOOD 0.0.25</dd><dt>INIT</dt><dd>${upper(p.init.label())}</dd>")
+    if p.own_rss is .Some(rss) { out.push("<dt>PANEL_RSS</dt><dd>${show_bytes(rss)}</dd>") }
+    out.push("<dt>PAGE_BUILD</dt><dd>${show_micros((std.perf.now_ns() - p.started_ns) / 1000)}</dd></dl>")
+    out.push("<span class=purple><span class=dot></span>$mode</span></div></aside>")
+}
+
+priv fn render_notice(mut out: str, p: Page) {
+    if p.init is .Demo {
+        out.push("<div class=demo role=status><b>DEMO</b> // This host has no Linux init system. Services, sensors and logs are SAMPLE DATA. The app monitor is live.</div>")
+    }
+    if p.init is .Unknown {
+        out.push("<div class=demo role=status>NO_INIT_SYSTEM // Neither systemd nor OpenRC was found, so service state is not available.</div>")
+    }
+}
+
+priv fn render_tools(mut out: str, p: Page) {
+    out.push("<span class=tools><a class=icon href=\"${here(p, p.auto_refresh)}\" title=Refresh aria-label=Refresh>$ICON_REFRESH</a>")
+    out.push("<a class=icon role=button aria-pressed=${p.auto_refresh} href=\"${here(p, !p.auto_refresh)}\" title=\"Reload every 5 seconds\">AUTO</a></span>")
+}
+
+priv fn share(used: Option<u64>, total: Option<u64>) -> Option<u64> {
+    if used is .Some(u) && total is .Some(t) {
+        if t > 0 { return .Some(std.num.min(u * 1000 / t, 1000)) }
+    }
+    .None
+}
+
+priv fn render_bar(mut out: str, label: str, permille: Option<u64>, detail: str, color: str) {
+    out.push("<div class=row><span>$label</span><small>$detail</small>")
+    if permille is .Some(v) {
+        out.push("<b class=$color>${(v + 5) / 10}%</b></div><div class=\"bar $color\" aria-hidden=true>${ascii_bar(v)}</div>")
+    } else {
+        out.push("<b class=faint>N/A</b></div><div class=\"bar faint\" aria-hidden=true>${ascii_bar(0)}</div>")
+    }
+}
+
+priv fn used_of(used: Option<u64>, total: Option<u64>, unit: u64, name: str) -> str {
+    if used is .Some(u) && total is .Some(t) {
+        return "${(u + unit / 2) / unit}$name / ${(t + unit / 2) / unit}$name"
+    }
+    ""
+}
+
+priv fn render_dashboard(mut out: str, p: Page) {
+    let active: u64 = 0
+    for s in p.services { if running(s.state) { active += 1 } }
+    let total = p.services.len()
+    let inactive = total - active
+    out.push("<div class=page>")
+    render_notice(mut out, p)
+    out.push("<header class=head><div><h2>SYSTEM DASHBOARD</h2><p>Welcome back, Administrator. ")
+    out.push(if total == 0 { "No services configured." } else if inactive == 0 { "All systems nominal. Ready for input." } else { "$inactive of $total services not active." })
+    out.push("</p></div><div class=num aria-hidden=true>01</div></header><div class=grid>")
+
+    let s = p.sensors
+    let threads = if s.cores is .Some(n) { " [$n THREADS]" } else { "" }
+    out.push("<section class=card><h3>${ICON_CPU}RESOURCE_MONITOR</h3>")
+    render_bar(mut out, "CPU$threads", s.cpu_permille, if s.load_1m is .Some(l) { "LOAD ${esc(l)}" } else { "" }, "accent")
+    render_bar(mut out, "MEMORY (RAM)", share(s.memory_used, s.memory_total), used_of(s.memory_used, s.memory_total, 1024 * 1024, "MB"), "yellow")
+    render_bar(mut out, "STORAGE", share(s.disk_used, s.disk_total), used_of(s.disk_used, s.disk_total, 1024 * 1024 * 1024, "GB"), "white")
+    out.push("</section><section class=card><h3>${ICON_THERMOMETER}POWER_&amp;_THERMAL</h3><div class=pair><span>THERMAL_ZONE_0</span>")
+    if s.temperature_millic is .Some(t) {
+        out.push("<span class=${if t > 80_000 { "red" } else { "white" }}>${tenths(t / 100, "&deg;C")}</span>")
+    } else {
+        out.push("<span class=faint>N/A</span>")
+    }
+    let battery = s.battery_status ?? "NO_BATTERY"
+    let color = if battery == "DISCHARGING" { "yellow" } else if s.battery_percent is .Some(_) { "green" } else { "faint" }
+    out.push("</div><div class=\"pair tight\"><span>BATTERY_STATUS</span><span class=$color>${esc(battery)}</span></div>")
+    if s.battery_percent is .Some(v) { render_bar(mut out, "CHARGE_LEVEL", .Some(v * 10), "", color) }
+    if s.uptime_s is .Some(up) { out.push("<div class=pair><span>UPTIME</span><span class=white>${show_seconds(up)}</span></div>") }
+
+    out.push("</section><section class=card><h3>${ICON_SERVER}ACTIVE_SERVICES")
+    render_tools(mut out, p)
+    out.push("</h3><div class=count><div><span>TOTAL</span><b class=white>$total</b></div><div><span>ACTIVE</span><b class=green>$active</b></div>")
+    out.push("<div><span>INACTIVE</span><b class=${if inactive > 0 { "yellow" } else { "dim" }}>$inactive</b></div></div><ul class=list>")
+    if total == 0 { out.push("<li class=faint>NO_SERVICES_CONFIGURED</li>") }
+    for row in p.services {
+        out.push("<li><a href=\"${log_link(row.name, 0, false)}\">${esc(row.name)}</a><span class=${state_color(row.state)}>${upper(row.state)}</span></li>")
+    }
+    out.push("</ul><a class=wide href=/projects>VIEW_PROJECTS</a></section></div></div>")
+}
+
+priv fn render_projects(mut out: str, p: Page) {
+    let selected = if p.logs is .Some(l) { l.service.clone() } else { "" }
+    out.push("<div class=\"page full\">")
+    render_notice(mut out, p)
+    out.push("<header class=head><div><h2>ACTIVE_PROJECTS</h2><p>Service state and recent logs. Read only.</p></div></header>")
+    out.push("<div class=split><section class=\"card projects\"><h3>PROJECT_LIST</h3>")
+    if p.services.is_empty() { out.push("<p class=faint>NO_PROJECTS_FOUND. Start the panel with AEROS_SERVICES=name,other</p>") }
+    for s in p.services {
+        let on = if s.name == selected { " aria-current=true" } else { "" }
+        out.push("<a$on href=\"${log_link(s.name, 0, p.auto_refresh)}\"><span class=top><strong>${esc(s.name)}</strong><span class=\"${badge_class(s.state)}\">${upper(s.state)}</span></span><span class=sub>")
+        out.push(if s.memory_bytes is .Some(m) { "<span>${show_bytes(m)} RAM</span>" } else { "<span>RAM N/A</span>" })
+        out.push(if s.cpu_ms is .Some(c) { "<span>${show_duration_ms(c)} CPU</span></span></a>" } else { "<span>CPU N/A</span></span></a>" })
+    }
+    out.push("</section>")
+    if p.logs is .Some(l) { render_terminal(mut out, p, l) }
+    out.push("</div></div>")
+}
+
+priv fn render_terminal(mut out: str, p: Page, l: LogPage) {
+    out.push("<section class=term><header><strong>${esc(l.service)} // TERMINAL</strong><span class=tools>")
+    if l.older { out.push("<a class=icon href=\"${log_link(l.service, l.page + 1, false)}\">OLDER</a>") }
+    if l.page > 0 { out.push("<a class=icon href=\"${log_link(l.service, l.page - 1, false)}\">NEWER</a>") }
+    out.push("</span>")
+    render_tools(mut out, p)
+    out.push("</header><div class=unit><div>UNIT: <span>${esc(l.service)}</span></div>")
+    if l.source.len() > 0 { out.push("<div>SOURCE: <span>${esc(l.source)}</span></div>") }
+    out.push("<div>LINES: <span>${l.lines.len()}</span></div><div>PAGE: <span>${l.page + 1}</span></div></div>")
+    out.push("<div class=out tabindex=0 role=region aria-label=\"Log lines\"><pre>")
+    if l.error is .Some(e) {
+        out.push("<span class=faint>${esc(e)}.</span>")
+    } else {
+        for line in l.lines {
+            out.push(esc(line))
+            out.push("\n")
+        }
+    }
+    out.push("</pre></div></section>")
+}
+
+priv fn stat(mut out: str, label: str, value: str, detail: str) {
+    out.push("<div><span>$label</span><b>$value</b><small>$detail</small></div>")
+}
+
+priv fn render_monitor(mut out: str, p: Page) {
+    let (word, color) = if p.health is .Some(h) {
+        if h.reachable { ("HEALTHY", "green") } else { ("DEGRADED", "red") }
+    } else { ("NOT_CHECKED", "faint") }
+    out.push("<div class=page>")
+    render_notice(mut out, p)
+    out.push("<header class=state><div><h2>APP_MONITOR<span class=\"mark $color\" role=status>$word</span></h2><p>One health request each time this page loads. No background polling.</p></div></header>")
+    if p.monitor_error is .Some(e) { out.push("<p class=fail role=alert>${esc(e)}</p>") }
+    if p.health is .Some(h) {
+        out.push("<div class=stats>")
+        stat(mut out, "LATENCY", show_micros(h.latency_us), "connect to full reply")
+        stat(mut out, "HTTP_STATUS", if h.http_status is .Some(c) { "$c" } else { "NONE" }, if h.error is .Some(e) { esc(e) } else { "redirects not followed" })
+        stat(mut out, "APP_STATUS", if h.app_status is .Some(s) { upper(s) } else { "N/A" }, "status field of the reply")
+        stat(mut out, "DATABASE", if h.database_status is .Some(s) { upper(s) } else { "N/A" }, "services.database.status")
+        out.push("</div>")
+    }
+    out.push("<div class=box><label for=url>HEALTH_URL (loopback only)</label><form method=post action=/monitor>")
+    out.push("<input id=url name=url required maxlength=512 value=\"${esc(p.monitor_url)}\" placeholder=\"http://127.0.0.1:3000/health\" autocomplete=off spellcheck=false><button class=go>RUN_CHECK</button></form></div></div>")
+}
