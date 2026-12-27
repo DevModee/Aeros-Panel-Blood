@@ -1,0 +1,35 @@
+namespace aeros
+
+test "sensors from an in-memory host" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/proc/stat", "cpu  1 0 1 8 0 0 0 0 0 0\ncpu0 1 0 1 8 0 0 0 0 0 0\n")?
+        put("/proc/loadavg", "0.30 0.31 0.31 1/422 28832\n")?
+        put("/proc/meminfo", "MemTotal: 1000 kB\nMemAvailable: 400 kB\n")?
+        put("/proc/uptime", "335000.12 1200000.00\n")?
+        put("/sys/class/hwmon/hwmon0/temp2_input", "44000\n")?
+        let s = read_sensors(.OpenRc, .Some(CpuTicks { total: 0, idle: 0 }), read_cpu_ticks())
+        assert s == Sensors {
+            cpu_permille: .Some(200),
+            cores: .Some(1),
+            load_1m: .Some("0.30"),
+            memory_total: .Some(1_024_000),
+            memory_used: .Some(614_400),
+            temperature_millic: .Some(44_000),
+            uptime_s: .Some(335_000),
+        }
+    }
+}
+
+test "the thermal zone wins over hwmon" {
+    provide { std.sys.MemFs } {
+        put("/sys/class/thermal/thermal_zone0/temp", "51000\n")?
+        put("/sys/class/hwmon/hwmon0/temp1_input", "44000\n")?
+        assert read_temperature() == .Some(51_000)
+    }
+}
+
+test "a host that reports nothing yields nothing" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        assert read_sensors(.Unknown, .None, read_cpu_ticks()) == Sensors {}
+    }
+}

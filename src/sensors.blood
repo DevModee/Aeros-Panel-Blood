@@ -1,0 +1,81 @@
+/// Host sensors, read when a page asks for them. Nothing here runs in the background.
+namespace aeros
+
+@derive(std.Json, Eq, Show)
+pub struct Sensors {
+    /// Tenths of a percent since the previous request (or since the panel started).
+    pub cpu_permille: Option<u64> = .None
+    pub cores: Option<u64> = .None
+    pub load_1m: Option<str> = .None
+    pub memory_total: Option<u64> = .None
+    pub memory_used: Option<u64> = .None
+    pub disk_total: Option<u64> = .None
+    pub disk_used: Option<u64> = .None
+    pub temperature_millic: Option<u64> = .None
+    pub uptime_s: Option<u64> = .None
+}
+
+pub fn read_cpu_ticks() -> Option<CpuTicks> needs { std.sys.Fs } {
+    parse_cpu_ticks(std.sys.Fs.read_text("/proc/stat") ?? "")
+}
+
+pub fn read_sensors(init: InitSystem, before: Option<CpuTicks>, now: Option<CpuTicks>) -> Sensors needs { std.sys.Fs, std.sys.Process } {
+    if init is .Demo { return demo_sensors() }
+    let s = Sensors {}
+    if before is .Some(a) && now is .Some(b) { s.cpu_permille = cpu_permille(a, b) }
+    let cores = count_cores(std.sys.Fs.read_text("/proc/stat") ?? "")
+    if cores > 0 { s.cores = .Some(cores) }
+    let load = std.text.split_whitespace(std.sys.Fs.read_text("/proc/loadavg") ?? "")
+    if load.len() > 0 { s.load_1m = .Some(load[0].clone()) }
+    if parse_meminfo(std.sys.Fs.read_text("/proc/meminfo") ?? "") is .Some(m) {
+        s.memory_total = .Some(m.total)
+        s.memory_used = .Some(m.used)
+    }
+    if read_disk() is .Some(d) {
+        s.disk_total = .Some(d.total)
+        s.disk_used = .Some(d.used)
+    }
+    s.temperature_millic = read_temperature()
+    let uptime = (std.sys.Fs.read_text("/proc/uptime") ?? "").split(".")
+    if uptime.len() > 0 { s.uptime_s = parse_count(uptime[0]) }
+    s
+}
+
+/// `df` is the only child process a sensor read starts: std has no free-space call yet, and
+/// asking `df` keeps this package free of FFI.
+priv fn read_disk() -> Option<Usage> needs { std.sys.Process } {
+    let cmd = std.sys.command("df")
+    cmd.args = ["-Pk", "/"]
+    cmd.timeout_ns = 2_000_000_000
+    let text = try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => "",
+    }
+    parse_df(text)
+}
+
+/// The first thermal zone, as in the Node.js panel, then the first hwmon input: some boards
+/// (Celeron J3160 on Alpine, for one) have `coretemp` and no thermal zone.
+pub fn read_temperature() -> Option<u64> needs { std.sys.Fs } {
+    if parse_count(std.sys.Fs.read_text("/sys/class/thermal/thermal_zone0/temp") ?? "") is .Some(t) { return .Some(t) }
+    for chip in std.sys.Fs.list("/sys/class/hwmon") ?? [] {
+        for i in 1..=8 {
+            let path = "/sys/class/hwmon/${chip.name}/temp${i}_input"
+            if parse_count(std.sys.Fs.read_text(path) ?? "") is .Some(t) { return .Some(t) }
+        }
+    }
+    .None
+}
+
+priv fn demo_sensors() -> Sensors {
+    Sensors {
+        cpu_permille: .Some(125),
+        cores: .Some(4),
+        load_1m: .Some("0.42"),
+        memory_total: .Some(4_294_967_296),
+        memory_used: .Some(1_503_238_553),
+        disk_total: .Some(128_849_018_880),
+        disk_used: .Some(41_231_686_041),
+        temperature_millic: .Some(47_000),
+        uptime_s: .Some(302_400),
+    }
+}
