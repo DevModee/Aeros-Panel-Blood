@@ -1,0 +1,59 @@
+namespace aeros
+
+priv fn target(raw: str) -> str {
+    try { loopback_target(raw, 7080)? } catch {
+        TargetError.Invalid => "invalid",
+        TargetError.NotLoopback => "not-loopback",
+        TargetError.SelfCheck => "self",
+    }
+}
+
+test "loopback URLs are rebuilt" {
+    assert target("http://127.0.0.1:3000/api/health?x=1#frag") == "http://127.0.0.1:3000/api/health?x=1"
+    assert target(" HTTP://LocalHost ") == "http://127.0.0.1:80/"
+    assert target("http://localhost:3000?deep=1") == "http://127.0.0.1:3000/?deep=1"
+}
+
+test "everything that could reach another host is refused" {
+    for raw in [
+        "http://169.254.169.254/latest/meta-data", "http://192.0.2.10/", "http://example.com/",
+        "http://127.0.0.1.example.com/", "http://localhost.example.com/", "http://0.0.0.0/", "http://2130706433/",
+        "http://0x7f.1/", "http://127.1/",
+    ] {
+        assert target(raw) == "not-loopback"
+    }
+    for raw in [
+        "", "https://127.0.0.1/", "file:///etc/passwd", "//127.0.0.1/", "http://", "http:///x",
+        "http://127.0.0.1@example.com/", "http://user:pw@127.0.0.1/", "http://127.0.0.1:0/", "http://127.0.0.1:65536/",
+        "http://127.0.0.1:80:80/", "http://127.0.0.1:+80/", "http://127.0.0.1\\@example.com/", "http://127.0.0.1/a b",
+        "http://127.0.0.1/\r\nHost: x", "http://[::1]/",
+    ] {
+        assert target(raw) == "invalid"
+    }
+}
+
+test "the panel does not check itself" {
+    assert target("http://127.0.0.1:7080/") == "self"
+}
+
+test "a JSON health reply fills in the details" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/health", 200, r#"{"status":"ok","services":{"database":{"status":"up","latency":3}}}"#)
+        let h = check_health("http://127.0.0.1:3000/health")
+        assert h.reachable && h.http_status == .Some(200)
+        assert h.app_status == .Some("ok") && h.database_status == .Some("up")
+    }
+}
+
+test "errors and non-JSON replies are reported, not hidden" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/down", 503, "maintenance")
+        http.ClientStubCtrl.on_get("/moved", 302, "")
+        let down = check_health("http://127.0.0.1:3000/down")
+        assert !down.reachable && down.http_status == .Some(503) && down.app_status is .None
+        assert !check_health("http://127.0.0.1:3000/moved").reachable
+        assert http.ClientStubCtrl.request_count() == 2
+        let gone = check_health("http://127.0.0.1:3000/nothing-here")
+        assert !gone.reachable && gone.error is .Some(_)
+    }
+}

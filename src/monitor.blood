@@ -1,0 +1,123 @@
+/// On-demand health check of a local API. Loopback only, so it cannot be aimed at the network.
+namespace aeros
+
+pub const MONITOR_TIMEOUT_MS: u64 = 3_000
+
+@derive(Eq, Show)
+pub enum TargetError {
+    /// Not an `http://host[:port][/path]` URL the panel is willing to parse.
+    Invalid
+    /// The host is not `127.0.0.1` or `localhost`.
+    NotLoopback
+    /// The panel serves one request at a time, so checking itself would only time out.
+    SelfCheck
+}
+
+pub fn TargetError.message(e: TargetError) -> str {
+    match e {
+        .Invalid => "Use a plain http:// URL, for example http://127.0.0.1:3000/health",
+        .NotLoopback => "Only 127.0.0.1 and localhost can be checked",
+        .SelfCheck => "That is this panel's own port",
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Health {
+    pub url: str
+    pub reachable: bool = false
+    /// HTTP status, `None` when nothing answered.
+    pub http_status: Option<u64> = .None
+    pub latency_us: u64 = 0
+    /// `status` and `services.database.status` from the reply, when it is JSON that has them.
+    pub app_status: Option<str> = .None
+    pub database_status: Option<str> = .None
+    pub error: Option<str> = .None
+}
+
+/// Checks `raw` and rebuilds it as `http://127.0.0.1:port/path`. The request goes to the rebuilt
+/// URL, never to the caller's text, so no DNS lookup and no parser disagreement is involved.
+pub fn loopback_target(raw: str, own_port: u64) -> str fails { TargetError } {
+    let url = raw.trim().clone()
+    if url.len() > 512 { fail .Invalid }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        // Visible ASCII only, and no backslash: browsers and servers disagree about it.
+        if c <= ' ' || c >= 127 || c == '\\' { fail .Invalid }
+    }
+    if !std.text.ascii_lower_str(url).starts_with("http://") { fail .Invalid }
+    let rest = url[7..].clone()
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c == '/' || c == '?' || c == '#' { end = i; break }
+    }
+    let authority = rest[0..end].clone()
+    if authority.contains("@") { fail .Invalid }
+    let host = authority.clone()
+    let port: u64 = 80
+    if (try authority.find(":")).ok() is .Some(colon) {
+        host = authority[0..colon].clone()
+        let digits = authority[colon + 1..].clone()
+        if digits.is_empty() || digits.len() > 5 { fail .Invalid }
+        for i in 0..digits.len() {
+            if !std.text.is_ascii_digit(digits.byte(i)) { fail .Invalid }
+        }
+        port = parse_count(digits) ?? 0
+        if port == 0 || port > 65_535 { fail .Invalid }
+    }
+    if host.is_empty() { fail .Invalid }
+    host = std.text.ascii_lower_str(host)
+    if host != "127.0.0.1" && host != "localhost" { fail .NotLoopback }
+    if port == own_port { fail .SelfCheck }
+    let path = rest[end..].clone()
+    if (try path.find("#")).ok() is .Some(hash) { path = path[0..hash].clone() }
+    if !path.starts_with("/") { path = "/$path" }
+    "http://127.0.0.1:$port$path"
+}
+
+/// One GET, no redirects followed: a local service must not be able to bounce the panel elsewhere.
+pub fn check_health(url: str) -> Health needs { http.Client } {
+    let health = Health { url: url.clone() }
+    let request = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 1_000,
+            headers_ms: MONITOR_TIMEOUT_MS,
+            total_ms: MONITOR_TIMEOUT_MS,
+            idle_ms: MONITOR_TIMEOUT_MS,
+        })
+        .with_max_response_bytes(64 * 1024)
+    let started = std.perf.now_ns()
+    try {
+        let reply = http.Client.execute(request)?
+        health.latency_us = (std.perf.now_ns() - started) / 1_000
+        health.http_status = .Some(reply.status.to_u64())
+        health.reachable = reply.status >= 200 && reply.status < 300
+        read_reply(mut health, reply.body)
+    } catch {
+        http.ClientError.Request { kind, .. } => {
+            health.latency_us = (std.perf.now_ns() - started) / 1_000
+            health.error = .Some(match kind {
+                .Timeout { .. } => "Timed out",
+                .Connect { .. } => "Connection refused",
+                _ => "Request failed",
+            })
+        },
+        http.ClientError.Response { status, .. } => {
+            health.latency_us = (std.perf.now_ns() - started) / 1_000
+            health.http_status = .Some(status.to_u64())
+            health.error = .Some("Unreadable response")
+        },
+    }
+    health
+}
+
+priv fn read_reply(mut health: Health, body: [u8]) {
+    let doc = std.json.Value.parse_bytes(body) ?? return
+    if doc.get_view("status") is .Some(v) { health.app_status = v.as_str() }
+    if doc.get_view("services") is .Some(services) {
+        if services.get_view("database") is .Some(db) {
+            health.database_status = db.as_str()
+            if db.get_view("status") is .Some(v) { health.database_status = v.as_str() }
+        }
+    }
+}
