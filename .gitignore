@@ -1,0 +1,10 @@
+/dist/
+/.blood/
+*.exe
+*.db
+.env
+.env.*
+*.log
+CLAUDE.md
+AGENTS.md
+ROADMAP_*.md
