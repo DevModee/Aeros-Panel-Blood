@@ -65,10 +65,10 @@ priv fn systemd_rows(names: Vec<str>) -> Vec<ServiceRow> needs { std.sys.Process
     cmd.args = ["show", "--property=LoadState,ActiveState,MemoryCurrent,CPUUsageNSec", "--"]
     for n in names { cmd.args.push(n.clone()) }
     cmd.timeout_ns = 5_000_000_000
-    let text = try { std.sys.Process.run(cmd)?.stdout } catch {
-        std.sys.IoError { .. } | std.sys.Nonzero { .. } => "",
+    let .Some(done) = (try std.sys.Process.run(cmd)).ok() else {
+        return [ServiceRow { name: n.clone(), state: "unknown" } for n in names]
     }
-    parse_systemctl_show(text, names)
+    parse_systemctl_show(done.stdout, names)
 }
 
 /// Blocks come back separated by a blank line, in argument order.

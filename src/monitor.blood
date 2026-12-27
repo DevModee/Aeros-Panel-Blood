@@ -3,7 +3,7 @@ namespace aeros
 
 pub const MONITOR_TIMEOUT_MS: u64 = 3_000
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum TargetError {
     /// Not an `http://host[:port][/path]` URL the panel is willing to parse.
     Invalid
