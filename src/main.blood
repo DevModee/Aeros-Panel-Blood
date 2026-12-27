@@ -1,0 +1,50 @@
+/// AerosPanel vertical slice: one process, one binary, loopback only.
+namespace aeros
+
+priv const DEMO_SERVICES: str = "web-api,postgres,media-server,nightly-backup"
+
+/// Settings come from the environment, so the unit file is the only configuration.
+fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let cfg = Config { init: detect_init(std.sys.Env.var("AEROS_DEMO") == .Some("1")) }
+    if std.sys.Env.var("AEROS_PORT") is .Some(raw) {
+        let port = parse_count(raw) ?? 0
+        if port > 0 && port < 65_536 { cfg.port = port.to_u16() }
+        else { std.sys.Stdio.eprintln("AEROS_PORT is not a port number, using ${cfg.port}") }
+    }
+    let fallback = if cfg.init is .Demo { DEMO_SERVICES } else { "" }
+    let (kept, refused) = parse_service_list(std.sys.Env.var("AEROS_SERVICES") ?? fallback)
+    for name in refused { std.sys.Stdio.eprintln("Skipping service $name: invalid or reserved name") }
+    cfg.services = kept
+    cfg.monitor_url = std.sys.Env.var("AEROS_MONITOR_URL") ?? ""
+    cfg
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let cfg = load_config()
+        let port = cfg.port
+        let mode = cfg.init.label()
+        let first_cpu = CpuMemory { ticks: read_cpu_ticks() }
+        try {
+            provide { Panel(move cfg, move first_cpu) } {
+                let listener = http.listen(port)?
+                defer { std.sys.Net.close(move listener) ?? () }
+                let signals = std.sys.Signals.open([.Int, .Term])?
+                defer signals.close() ?? ()
+                std.sys.Stdio.eprintln("AerosPanel Blood ($mode) on http://127.0.0.1:$port")
+                let options = http.ServeOptions { max_conns: 64, config: http.Config { max_body: 4096 } }
+                http.serve_on_signals(listener, signals, options, { _ => .Continue })?
+            }
+            0
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Could not serve on port $port: $kind")
+                1
+            },
+            e => {
+                std.sys.Stdio.eprintln("Could not start: ${std.text.show(e)}")
+                1
+            },
+        }
+    }
+}
