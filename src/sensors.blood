@@ -12,6 +12,8 @@ pub struct Sensors {
     pub disk_total: Option<u64> = .None
     pub disk_used: Option<u64> = .None
     pub temperature_millic: Option<u64> = .None
+    pub battery_percent: Option<u64> = .None
+    pub battery_status: Option<str> = .None
     pub uptime_s: Option<u64> = .None
 }
 
@@ -36,6 +38,7 @@ pub fn read_sensors(init: InitSystem, before: Option<CpuTicks>, now: Option<CpuT
         s.disk_used = .Some(d.used)
     }
     s.temperature_millic = read_temperature()
+    read_battery(mut s)
     let uptime = (std.sys.Fs.read_text("/proc/uptime") ?? "").split(".")
     if uptime.len() > 0 { s.uptime_s = parse_count(uptime[0]) }
     s
@@ -47,10 +50,9 @@ priv fn read_disk() -> Option<Usage> needs { std.sys.Process } {
     let cmd = std.sys.command("df")
     cmd.args = ["-Pk", "/"]
     cmd.timeout_ns = 2_000_000_000
-    let text = try { std.sys.Process.run(cmd)?.stdout } catch {
-        std.sys.IoError { .. } | std.sys.Nonzero { .. } => "",
-    }
-    parse_df(text)
+    // A host without `df` shows the disk as not available.
+    let .Some(done) = (try std.sys.Process.run(cmd)).ok() else { return .None }
+    parse_df(done.stdout)
 }
 
 /// The first thermal zone, as in the Node.js panel, then the first hwmon input: some boards
@@ -66,6 +68,17 @@ pub fn read_temperature() -> Option<u64> needs { std.sys.Fs } {
     .None
 }
 
+priv fn read_battery(mut s: Sensors) needs { std.sys.Fs } {
+    for supply in std.sys.Fs.list("/sys/class/power_supply") ?? [] {
+        if !supply.name.starts_with("BAT") { continue }
+        let dir = "/sys/class/power_supply/${supply.name}"
+        s.battery_percent = parse_count(std.sys.Fs.read_text("$dir/capacity") ?? "")
+        let status = std.text.ascii_upper_str((std.sys.Fs.read_text("$dir/status") ?? "").trim())
+        if status.len() > 0 { s.battery_status = .Some(status) }
+        return
+    }
+}
+
 priv fn demo_sensors() -> Sensors {
     Sensors {
         cpu_permille: .Some(125),
@@ -76,6 +89,8 @@ priv fn demo_sensors() -> Sensors {
         disk_total: .Some(128_849_018_880),
         disk_used: .Some(41_231_686_041),
         temperature_millic: .Some(47_000),
+        battery_percent: .Some(98),
+        battery_status: .Some("NOT CHARGING"),
         uptime_s: .Some(302_400),
     }
 }

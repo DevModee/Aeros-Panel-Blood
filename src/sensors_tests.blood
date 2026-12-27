@@ -33,3 +33,13 @@ test "a host that reports nothing yields nothing" {
         assert read_sensors(.Unknown, .None, read_cpu_ticks()) == Sensors {}
     }
 }
+
+test "a laptop battery is read, a mains adapter is not" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/sys/class/power_supply/AC/online", "1\n")?
+        put("/sys/class/power_supply/BAT0/capacity", "98\n")?
+        put("/sys/class/power_supply/BAT0/status", "Not charging\n")?
+        let s = read_sensors(.Systemd, .None, .None)
+        assert s.battery_percent == .Some(98) && s.battery_status == .Some("NOT CHARGING")
+    }
+}
