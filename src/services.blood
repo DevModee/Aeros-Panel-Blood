@@ -1,0 +1,204 @@
+/// Service state, memory and CPU time from the host's own init system, read on request.
+namespace aeros
+
+@derive(Copy, Eq, Show)
+pub enum InitSystem {
+    Systemd
+    OpenRc
+    /// Sample data for hosts without a Linux init system. The UI labels every page `DEMO`.
+    Demo
+    Unknown
+}
+
+pub fn InitSystem.label(i: InitSystem) -> str {
+    match i {
+        .Systemd => "systemd",
+        .OpenRc => "OpenRC",
+        .Demo => "demo",
+        .Unknown => "unknown",
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ServiceRow {
+    pub name: str
+    /// `active`, `inactive`, `failed`, `crashed`, `not-found` or another systemd `ActiveState`.
+    pub state: str
+    /// `None` when the host does not report it. Never a made-up zero.
+    pub memory_bytes: Option<u64> = .None
+    pub cpu_ms: Option<u64> = .None
+}
+
+pub fn detect_init(force_demo: bool) -> InitSystem needs { std.sys.Fs } {
+    if force_demo || !(std.os.target() is .Linux) { return .Demo }
+    detect_linux_init()
+}
+
+pub fn detect_linux_init() -> InitSystem needs { std.sys.Fs } {
+    if std.sys.Fs.exists("/run/systemd/system") ?? false { return .Systemd }
+    if std.sys.Fs.exists("/run/openrc/softlevel") ?? false { return .OpenRc }
+    .Unknown
+}
+
+/// One row per name, in the order given. Names must already be manageable.
+pub fn list_services(init: InitSystem, names: Vec<str>) -> Vec<ServiceRow> needs { std.sys.Fs, std.sys.Process } {
+    if names.is_empty() { return [] }
+    match init {
+        .Systemd => systemd_rows(names),
+        .OpenRc => openrc_rows(names),
+        .Demo => demo_rows(names),
+        .Unknown => [ServiceRow { name: n.clone(), state: "unknown" } for n in names],
+    }
+}
+
+// systemd
+
+/// systemd prints `[not set]` or the maximum u64 for a counter it does not track.
+priv fn systemd_counter(text: str) -> Option<u64> {
+    let .Some(n) = parse_count(text) else { return .None }
+    if n == std.u64.MAX { .None } else { .Some(n) }
+}
+
+/// One `systemctl show` for every unit: a single fork however many services are listed.
+priv fn systemd_rows(names: Vec<str>) -> Vec<ServiceRow> needs { std.sys.Process } {
+    let cmd = std.sys.command("systemctl")
+    cmd.args = ["show", "--property=LoadState,ActiveState,MemoryCurrent,CPUUsageNSec", "--"]
+    for n in names { cmd.args.push(n.clone()) }
+    cmd.timeout_ns = 5_000_000_000
+    let text = try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => "",
+    }
+    parse_systemctl_show(text, names)
+}
+
+/// Blocks come back separated by a blank line, in argument order.
+pub fn parse_systemctl_show(text: str, names: Vec<str>) -> Vec<ServiceRow> {
+    let blocks = text.trim().split("\n\n")
+    let rows: Vec<ServiceRow> = []
+    for i in 0..names.len() {
+        let row = ServiceRow { name: names[i].clone(), state: "unknown" }
+        if blocks.get_view(i) is .Some(block) {
+            if env_field(block, "ActiveState") is .Some(state) { row.state = state.clone() }
+            if env_field(block, "LoadState") is .Some(load) {
+                if load == "not-found" { row.state = "not-found" }
+            }
+            if running(row.state) {
+                if env_field(block, "MemoryCurrent") is .Some(v) { row.memory_bytes = systemd_counter(v) }
+                if env_field(block, "CPUUsageNSec") is .Some(v) {
+                    if systemd_counter(v) is .Some(ns) { row.cpu_ms = .Some(ns / 1_000_000) }
+                }
+            }
+        }
+        rows.push(row)
+    }
+    rows
+}
+
+pub fn running(state: str) -> bool {
+    state == "active" || state == "reloading" || state == "refreshing"
+}
+
+// OpenRC
+
+/// OpenRC has no accounting, so memory and CPU are summed over the service's process tree. The
+/// pidfile alone is not enough: under `supervise-daemon` it names the supervisor, not the service.
+priv fn openrc_rows(names: Vec<str>) -> Vec<ServiceRow> needs { std.sys.Fs } {
+    let table = process_table()
+    [openrc_row(n, table) for n in names]
+}
+
+priv fn openrc_row(name: str, table: Vec<ProcStat>) -> ServiceRow needs { std.sys.Fs } {
+    let row = ServiceRow { name: name.clone(), state: "inactive" }
+    if std.sys.Fs.exists("/run/openrc/failed/$name") ?? false { row.state = "failed"; return row }
+    if !(std.sys.Fs.exists("/run/openrc/started/$name") ?? false) {
+        if !(std.sys.Fs.exists("/etc/init.d/$name") ?? false) { row.state = "not-found" }
+        return row
+    }
+    row.state = "active"
+    let daemon = openrc_daemon(name)
+    // Started, but nothing to follow: a oneshot such as nftables.
+    if daemon.pidfile.is_empty() && daemon.program.is_empty() { return row }
+    let roots: Vec<u64> = []
+    if daemon.pidfile.starts_with("/run/") || daemon.pidfile.starts_with("/var/run/") {
+        let text = std.sys.Fs.read_text(daemon.pidfile) ?? ""
+        if parse_count(text) is .Some(pid) { roots.push(pid) } else { return row }
+    } else {
+        for p in table {
+            if p.comm == daemon.program { roots.push(p.pid) }
+        }
+    }
+    let pids = process_tree(table, roots)
+    if pids.is_empty() { row.state = "crashed"; return row }
+    let memory: u64 = 0
+    let ticks: u64 = 0
+    for p in table {
+        if !pids.contains(p.pid) { continue }
+        ticks += p.cpu_ticks
+        let status = std.sys.Fs.read_text("/proc/${p.pid}/status") ?? ""
+        memory += kb_field(status, "VmRSS") ?? 0
+    }
+    if memory > 0 { row.memory_bytes = .Some(memory) }
+    row.cpu_ms = .Some(ticks * 10)
+    row
+}
+
+priv struct OpenRcDaemon {
+    pidfile: str
+    /// Kernel command name: the executable's base name cut to 15 bytes.
+    program: str
+}
+
+/// Reads only `exec=` and `pidfile=`. The same file lists the full command line, which can carry
+/// credentials, so `argv_*` lines are never kept, returned or logged.
+priv fn openrc_daemon(name: str) -> OpenRcDaemon needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/run/openrc/daemons/$name/001") ?? ""
+    let exec = env_field(text, "exec") ?? ""
+    let parts = exec.split("/")
+    let base = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    let cut = base.floor_char_boundary(std.num.min(base.len(), 15))
+    OpenRcDaemon { pidfile: env_field(text, "pidfile") ?? "", program: base[0..cut].clone() }
+}
+
+priv fn process_table() -> Vec<ProcStat> needs { std.sys.Fs } {
+    let table: Vec<ProcStat> = []
+    for entry in std.sys.Fs.list("/proc") ?? [] {
+        if parse_count(entry.name) is .None { continue }
+        // A process may exit between the listing and the read.
+        let text = std.sys.Fs.read_text("/proc/${entry.name}/stat") ?? ""
+        if parse_proc_stat(text) is .Some(p) { table.push(p.clone()) }
+    }
+    table
+}
+
+/// The live `roots` and everything below them.
+pub fn process_tree(table: Vec<ProcStat>, roots: Vec<u64>) -> Vec<u64> {
+    let pids: Vec<u64> = []
+    for p in table {
+        if roots.contains(p.pid) { pids.push(p.pid) }
+    }
+    let grew = !pids.is_empty()
+    while grew {
+        grew = false
+        for p in table {
+            if pids.contains(p.ppid) && !pids.contains(p.pid) { pids.push(p.pid); grew = true }
+        }
+    }
+    pids
+}
+
+// Demo
+
+priv fn demo_rows(names: Vec<str>) -> Vec<ServiceRow> {
+    let rows: Vec<ServiceRow> = []
+    for i in 0..names.len() {
+        let row = ServiceRow { name: names[i].clone(), state: "active" }
+        if i % 4 == 3 {
+            row.state = "inactive"
+        } else {
+            row.memory_bytes = .Some((12 + i * 9) * 1_048_576)
+            row.cpu_ms = .Some(4_200 + i * 61_000)
+        }
+        rows.push(row)
+    }
+    rows
+}

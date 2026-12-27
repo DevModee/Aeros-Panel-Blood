@@ -1,0 +1,70 @@
+namespace aeros
+
+test "systemctl show blocks map to units in order" {
+    let text = "LoadState=loaded\nActiveState=active\nMemoryCurrent=28416000\nCPUUsageNSec=1234567890\n\nLoadState=not-found\nActiveState=inactive\nMemoryCurrent=[not set]\nCPUUsageNSec=[not set]\n\nLoadState=loaded\nActiveState=active\nMemoryCurrent=18446744073709551615\nCPUUsageNSec=0\n"
+    let rows = parse_systemctl_show(text, ["api", "ghost", "odd", "missing"])
+    assert rows[0] == ServiceRow { name: "api", state: "active", memory_bytes: .Some(28_416_000), cpu_ms: .Some(1234) }
+    assert rows[1] == ServiceRow { name: "ghost", state: "not-found" }
+    assert rows[2] == ServiceRow { name: "odd", state: "active", cpu_ms: .Some(0) }
+    assert rows[3] == ServiceRow { name: "missing", state: "unknown" }
+}
+
+test "a stopped unit reports no numbers" {
+    let text = "LoadState=loaded\nActiveState=failed\nMemoryCurrent=4096\nCPUUsageNSec=9000000\n"
+    assert parse_systemctl_show(text, ["api"])[0] == ServiceRow { name: "api", state: "failed" }
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+priv fn put_process(pid: u64, ppid: u64, comm: str, ticks: u64, rss_kb: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("/proc/$pid/stat", "$pid ($comm) S $ppid 1 1 0 -1 0 0 0 0 0 $ticks 0 0 0 20 0 1 0 5 1 1\n")?
+    put("/proc/$pid/status", "Name:\t$comm\nVmRSS:\t   $rss_kb kB\n")?
+}
+
+test "OpenRC counts the supervised process, not just the supervisor" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/run/openrc/softlevel", "default")?
+        put("/run/openrc/started/web", "")?
+        put("/run/openrc/daemons/web/001", "exec=/usr/bin/node\nargv_0=/usr/bin/node\nargv_1=--token=hunter2\npidfile=/run/web.pid\n")?
+        put("/run/web.pid", "10\n")?
+        put_process(1, 0, "init", 5, 100)?
+        put_process(10, 1, "supervise-daemon", 1, 400)?
+        put_process(11, 10, "node", 200, 70_000)?
+        assert detect_linux_init() == .OpenRc
+        let rows = list_services(.OpenRc, ["web"])
+        assert rows[0] == ServiceRow { name: "web", state: "active", memory_bytes: .Some(72_089_600), cpu_ms: .Some(2010) }
+        assert !std.json.encode(rows).contains("hunter2")
+    }
+}
+
+test "OpenRC states without a live process" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put_process(1, 0, "init", 5, 100)?
+        put("/run/openrc/started/dead", "")?
+        put("/run/openrc/daemons/dead/001", "exec=/bin/dead\npidfile=/run/dead.pid\n")?
+        put("/run/dead.pid", "99\n")?
+        put("/run/openrc/started/oneshot", "")?
+        put("/etc/init.d/stopped", "")?
+        put("/run/openrc/started/smb", "")?
+        put("/run/openrc/daemons/smb/001", "exec=/usr/sbin/smbd\npidfile=\n")?
+        put_process(20, 1, "smbd", 3, 9_000)?
+        put_process(21, 20, "smbd-notifyd", 1, 1_000)?
+        let rows = list_services(.OpenRc, ["dead", "oneshot", "stopped", "ghost", "smb"])
+        assert rows[0] == ServiceRow { name: "dead", state: "crashed" }
+        assert rows[1] == ServiceRow { name: "oneshot", state: "active" }
+        assert rows[2] == ServiceRow { name: "stopped", state: "inactive" }
+        assert rows[3] == ServiceRow { name: "ghost", state: "not-found" }
+        assert rows[4] == ServiceRow { name: "smb", state: "active", memory_bytes: .Some(10_240_000), cpu_ms: .Some(40) }
+    }
+}
+
+test "a pidfile outside the run directory is not followed" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/run/openrc/started/odd", "")?
+        put("/run/openrc/daemons/odd/001", "exec=/bin/odd\npidfile=/etc/shadow\n")?
+        assert list_services(.OpenRc, ["odd"])[0] == ServiceRow { name: "odd", state: "crashed" }
+    }
+}
