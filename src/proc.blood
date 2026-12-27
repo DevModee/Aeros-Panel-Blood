@@ -1,0 +1,125 @@
+/// Pure parsers for `/proc` and `df` text. Missing or malformed input reads as `None`, never as zero.
+namespace aeros
+
+/// Aggregate CPU ticks since boot.
+@derive(Copy, Eq, Show)
+pub struct CpuTicks {
+    pub total: u64
+    pub idle: u64
+}
+
+/// The fields of `/proc/<pid>/stat` the panel needs.
+@derive(Eq, Show)
+pub struct ProcStat {
+    pub pid: u64
+    pub ppid: u64
+    pub comm: str
+    /// User plus system time in ticks of 1/100 s (`USER_HZ`, fixed by the Linux ABI on x86-64).
+    pub cpu_ticks: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Usage {
+    pub total: u64
+    pub used: u64
+}
+
+/// Whole-string decimal, `None` on anything else.
+pub fn parse_count(text: str) -> Option<u64> {
+    (try std.num.parse_u64(text.trim())).ok()
+}
+
+/// First line of `/proc/stat`. Idle is `idle + iowait`.
+pub fn parse_cpu_ticks(text: str) -> Option<CpuTicks> {
+    let lines = text.lines()
+    let .Some(first) = lines.get_view(0) else { return .None }
+    let cols = std.text.split_whitespace(first)
+    if cols.len() < 5 || cols[0] != "cpu" { return .None }
+    let total: u64 = 0
+    let idle: u64 = 0
+    // guest and guest_nice (columns 9 and 10) are already counted inside user and nice.
+    let last = std.num.min(cols.len(), 9)
+    for i in 1..last {
+        let .Some(v) = parse_count(cols[i]) else { return .None }
+        total += v
+        if i == 4 || i == 5 { idle += v }
+    }
+    .Some(CpuTicks { total, idle })
+}
+
+/// Busy share between two samples in tenths of a percent, `None` when no time passed.
+pub fn cpu_permille(before: CpuTicks, after: CpuTicks) -> Option<u64> {
+    if after.total <= before.total || after.idle < before.idle { return .None }
+    let span = after.total - before.total
+    let idle = std.num.min(after.idle - before.idle, span)
+    .Some((span - idle) * 1000 / span)
+}
+
+pub fn count_cores(stat: str) -> u64 {
+    let n: u64 = 0
+    for line in stat.lines() {
+        if line.starts_with("cpu") && line.len() > 3 && std.text.is_ascii_digit(line.byte(3)) { n += 1 }
+    }
+    n
+}
+
+/// Value in bytes of a `Key:   123 kB` line, as found in `/proc/meminfo` and `/proc/<pid>/status`.
+pub fn kb_field(text: str, key: str) -> Option<u64> {
+    for line in text.lines() {
+        if !line.starts_with(key) || line.len() <= key.len() || line.byte(key.len()) != ':' { continue }
+        let cols = std.text.split_whitespace(line)
+        if cols.len() < 2 { return .None }
+        let .Some(kb) = parse_count(cols[1]) else { return .None }
+        return .Some(kb * 1024)
+    }
+    .None
+}
+
+/// Same definition as the Node.js panel: used is total minus `MemAvailable`.
+pub fn parse_meminfo(text: str) -> Option<Usage> {
+    let .Some(total) = kb_field(text, "MemTotal") else { return .None }
+    let .Some(free) = kb_field(text, "MemAvailable") else { return .None }
+    if free > total { return .None }
+    .Some(Usage { total, used: total - free })
+}
+
+/// Second line of `df -Pk /`: device, blocks, used, available, capacity, mount point.
+pub fn parse_df(text: str) -> Option<Usage> {
+    let lines = text.lines()
+    let .Some(row) = lines.get_view(1) else { return .None }
+    let cols = std.text.split_whitespace(row)
+    if cols.len() < 6 { return .None }
+    let .Some(total) = parse_count(cols[1]) else { return .None }
+    let .Some(used) = parse_count(cols[2]) else { return .None }
+    .Some(Usage { total: total * 1024, used: used * 1024 })
+}
+
+/// `/proc/<pid>/stat`. The command name sits in parentheses and may itself contain `)` or spaces,
+/// so the numeric columns are counted from the last `)`.
+pub fn parse_proc_stat(text: str) -> Option<ProcStat> {
+    let open = text.find("(") ?? return .None
+    let close = std.text.rfind(text, ")") ?? return .None
+    if close <= open { return .None }
+    let .Some(pid) = parse_count(text[0..open]) else { return .None }
+    let cols = std.text.split_whitespace(text[close + 1..])
+    if cols.len() < 13 { return .None }
+    let .Some(ppid) = parse_count(cols[1]) else { return .None }
+    let .Some(utime) = parse_count(cols[11]) else { return .None }
+    let .Some(stime) = parse_count(cols[12]) else { return .None }
+    .Some(ProcStat { pid, ppid, comm: text[open + 1..close].clone(), cpu_ticks: utime + stime })
+}
+
+/// `KEY=value` or `KEY="value"` from an os-release style file.
+pub fn env_field(text: str, key: str) -> Option<str> {
+    let prefix = "$key="
+    for line in text.lines() {
+        if line.starts_with(prefix) {
+            let value = line[prefix.len()..].clone()
+            if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+                return .Some(value[1..value.len() - 1].clone())
+            }
+            return .Some(value)
+        }
+    }
+    .None
+}

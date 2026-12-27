@@ -1,0 +1,40 @@
+namespace aeros
+
+priv const STAT: str = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 50 0 25 400 25 0 0 0 0 0\ncpu1 50 0 25 400 25 0 0 0 0 0\nintr 1\n"
+
+test "cpu ticks count iowait as idle" {
+    assert parse_cpu_ticks(STAT) == .Some(CpuTicks { total: 1000, idle: 850 })
+    assert count_cores(STAT) == 2
+    assert parse_cpu_ticks("") is .None
+    assert parse_cpu_ticks("cpu  1 x 3 4 5\n") is .None
+}
+
+test "cpu usage is the busy share of the interval" {
+    let a = CpuTicks { total: 1000, idle: 850 }
+    assert cpu_permille(a, CpuTicks { total: 1200, idle: 1000 }) == .Some(250)
+    assert cpu_permille(a, a) is .None
+    assert cpu_permille(a, CpuTicks { total: 10, idle: 1 }) is .None
+}
+
+test "memory in use is total minus available" {
+    let text = "MemTotal:        8000 kB\nMemFree:          100 kB\nMemAvailable:    6000 kB\n"
+    assert parse_meminfo(text) == .Some(Usage { total: 8_192_000, used: 2_048_000 })
+    assert parse_meminfo("MemTotal: 8000 kB\n") is .None
+}
+
+test "df output from busybox and coreutils" {
+    let text = "Filesystem           1024-blocks    Used Available Capacity Mounted on\n/dev/sda3            302118496   1254356 285444324   0% /\n"
+    assert parse_df(text) == .Some(Usage { total: 309_369_339_904, used: 1_284_460_544 })
+    assert parse_df("df: /: No such file\n") is .None
+}
+
+test "a process name can hold spaces and parentheses" {
+    let text = "2741 (node (main) x) S 2739 2741 2741 0 -1 4194560 1 0 0 0 120 30 0 0 20 0 11 0 5 1 1\n"
+    assert parse_proc_stat(text) == .Some(ProcStat { pid: 2741, ppid: 2739, comm: "node (main) x", cpu_ticks: 150 })
+    assert parse_proc_stat("garbage") is .None
+}
+
+test "os-release names" {
+    assert env_field("NAME=\"Alpine Linux\"\nID=alpine\n", "NAME") == .Some("Alpine Linux")
+    assert env_field("NAME=x\n", "PRETTY_NAME") is .None
+}
