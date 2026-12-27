@@ -1,0 +1,19 @@
+namespace aeros
+
+test "only loopback host names are served" {
+    for h in ["127.0.0.1", "127.0.0.1:7080", "localhost:9000", "LOCALHOST"] { assert local_host(.Some(h.clone())) }
+    for h in ["evil.example", "evil.example:7080", "127.0.0.1.evil.example", "localhost:x", "", "[::1]:7080"] {
+        assert !local_host(.Some(h.clone()))
+    }
+    assert !local_host(.None)
+}
+
+test "mutations need the panel's own origin" {
+    let host: Option<str> = .Some("127.0.0.1:7080")
+    assert same_origin(host, .None, .None)
+    assert same_origin(host, .Some("http://127.0.0.1:7080"), .Some("same-origin"))
+    assert !same_origin(host, .Some("http://evil.example"), .None)
+    assert !same_origin(host, .Some("http://127.0.0.1:9999"), .None)
+    assert !same_origin(host, .Some("null"), .None)
+    assert !same_origin(host, .None, .Some("cross-site"))
+}
