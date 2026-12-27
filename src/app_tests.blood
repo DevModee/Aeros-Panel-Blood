@@ -1,0 +1,60 @@
+namespace aeros
+
+priv fn demo_config() -> Config {
+    Config { init: .Demo, services: ["web-api", "postgres"] }
+}
+
+priv fn no_cpu() -> CpuMemory { CpuMemory { ticks: .None } }
+
+priv fn body_of(r: http.Response) -> str { std.text.from_utf8_lossy(r.body.as_bytes()) }
+
+test "every view renders, with the demo label and the security headers" {
+    provide { std.sys.MemFs, std.sys.Process.Test, http.Client.Stub(.empty()), Panel(demo_config(), no_cpu()) } {
+        for path in ["/", "/projects", "/monitor"] {
+            let r = http.call(.Get, path)
+            assert r.status == 200
+            assert body_of(r).contains("SAMPLE DATA")
+            assert !body_of(r).contains("<script")
+            assert r.header("X-Frame-Options") == .Some("DENY")
+            assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'")
+        }
+        for path in ["/style.css", "/logo.svg", "/favicon.svg", "/api/health", "/api/services", "/api/sensors"] {
+            assert http.call(.Get, path).status == 200
+        }
+    }
+}
+
+test "a foreign Host is refused on every route" {
+    provide { std.sys.MemFs, std.sys.Process.Test, http.Client.Stub(.empty()), Panel(demo_config(), no_cpu()) } {
+        for path in ["/", "/api/services", "/style.css", "/nope"] {
+            assert http.call(.Get, path, "Host: evil.example\r\n").status == 403
+        }
+    }
+}
+
+test "a cross-origin POST sends no health request" {
+    provide { std.sys.MemFs, std.sys.Process.Test, http.Client.Stub(.empty()), Panel(demo_config(), no_cpu()) } {
+        let form = "url=http%3A%2F%2F127.0.0.1%3A3000%2Fhealth"
+        assert http.call(.Post, "/monitor", "Host: localhost:7080\r\nOrigin: http://evil.example\r\n", form).status == 403
+        assert http.call(.Post, "/api/monitor", "Host: localhost:7080\r\nSec-Fetch-Site: cross-site\r\n", "{}").status == 403
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "the monitor form refuses a remote target and escapes it" {
+    provide { std.sys.MemFs, std.sys.Process.Test, http.Client.Stub(.empty()), Panel(demo_config(), no_cpu()) } {
+        let r = http.call(.Post, "/monitor", "Host: localhost:7080\r\nOrigin: http://localhost:7080\r\n", "url=http%3A%2F%2Fexample.com%2F%22%3E%3Cb%3E")
+        assert r.status == 400
+        assert !body_of(r).contains("\"><b>")
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "logs are served for configured services only" {
+    provide { std.sys.MemFs, std.sys.Process.Test, http.Client.Stub(.empty()), Panel(demo_config(), no_cpu()) } {
+        assert http.call(.Get, "/api/services/web-api/logs").status == 200
+        assert http.call(.Get, "/api/services/sshd/logs").status == 404
+        assert http.call(.Get, "/projects?service=sshd").status == 404
+        assert http.call(.Get, "/projects?service=..%2Fetc").status == 404
+    }
+}

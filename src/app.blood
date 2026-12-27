@@ -1,0 +1,186 @@
+/// Routes. Every request passes the loopback host check, and every POST the origin check.
+namespace aeros
+
+pub struct Config {
+    pub port: u16 = 7080
+    pub init: InitSystem = .Unknown
+    pub services: Vec<str> = []
+    pub monitor_url: str = ""
+}
+
+priv const CSP: str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+@derive(std.Json)
+struct CheckRequest { url: str }
+
+@derive(std.Json)
+struct ApiError { error: str }
+
+@derive(std.Json)
+struct Alive { status: str, init: str }
+
+/// The CPU sample the next request compares itself with.
+@derive(Copy)
+pub struct CpuMemory { pub ticks: Option<CpuTicks> }
+
+priv fn cpu_store(move first: CpuMemory) -> std.sync.Shared<std.sync.Mutex<CpuMemory>> {
+    std.sync.Shared.new_mutex<CpuMemory>(move first)
+}
+
+/// `first` is the CPU sample taken at start, so the first page already has a usage figure.
+pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, http.Client } {
+    /// The previous CPU sample. Usage is the difference between two requests, so nothing polls.
+    let last_cpu: std.sync.Shared<std.sync.Mutex<CpuMemory>> = cpu_store(move first)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/projects", 1)?
+        b.add(.Get, "/monitor", 2)?
+        b.add(.Post, "/monitor", 3)?
+        b.add(.Get, "/api/health", 4)?
+        b.add(.Get, "/api/services", 5)?
+        b.add(.Get, "/api/sensors", 6)?
+        b.add(.Get, "/api/services/{name}/logs", 7)?
+        b.add(.Post, "/api/monitor", 8)?
+        b.add(.Get, "/style.css", 9)?
+        b.add(.Get, "/logo.svg", 10)?
+        b.add(.Get, "/favicon.svg", 11)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let started = std.perf.now_ns()
+        let answer = if !local_host(req.header("host")) {
+            refuse(403, "This panel only answers on 127.0.0.1 or localhost")
+        } else if req.method() is .Post && !same_origin(req.header("host"), req.header("origin"), req.header("sec-fetch-site")) {
+            refuse(403, "Cross-origin request blocked")
+        } else if http.unmatched_response(req) is .Some(_) {
+            http.unmatched_response(req) ?? http.Response.status(404)
+        } else {
+            match req.route_id() {
+                0 => {
+                    let (before, now) = sample_cpu(last_cpu)
+                    dashboard(req, cfg, before, now, started)
+                },
+                1 => projects(req, cfg, started),
+                2 => monitor(cfg, cfg.monitor_url, started),
+                3 => monitor(cfg, field(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())), "url") ?? "", started),
+                4 => http.Response.json(200, Alive { status: "ok", init: cfg.init.label() }),
+                5 => http.Response.json(200, list_services(cfg.init, cfg.services)),
+                6 => {
+                    let (before, now) = sample_cpu(last_cpu)
+                    http.Response.json(200, read_sensors(cfg.init, before, now))
+                },
+                7 => api_logs(req, cfg),
+                8 => api_monitor(req, cfg),
+                9 => asset(http.Response.text(200, STYLE_CSS.clone()), "text/css; charset=utf-8"),
+                10 => asset(http.Response.text(200, LOGO_SVG.clone()), "image/svg+xml"),
+                11 => asset(http.Response.text(200, FAVICON_SVG.clone()), "image/svg+xml"),
+                _ => http.Response.status(404),
+            }
+        }
+        secured(move answer)
+    }
+}
+
+priv fn secured(move r: http.Response) -> http.Response {
+    let cached = r.header("Cache-Control") is .Some(_)
+    let out = (move r)
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "same-origin")
+        .with_header("Content-Security-Policy", CSP)
+    if cached { out } else { out.with_header("Cache-Control", "no-store") }
+}
+
+priv fn asset(move r: http.Response, kind: str) -> http.Response {
+    (move r).with_content_type(kind).with_header("Cache-Control", "no-cache")
+}
+
+priv fn refuse(status: u16, message: str) -> http.Response {
+    http.Response.json(status, ApiError { error: message.clone() })
+}
+
+/// Swaps in a new sample and returns the old and the new one.
+priv fn sample_cpu(last: Shared<Mutex<CpuMemory>>) -> (Option<CpuTicks>, Option<CpuTicks>) needs { std.sys.Fs } {
+    let now = read_cpu_ticks()
+    let before = Shared.with_mutex(last, { mut kept =>
+        let old = kept.ticks
+        kept.ticks = now
+        old
+    })
+    (before, now)
+}
+
+priv fn field(pairs: Vec<(str, str)>, key: str) -> Option<str> {
+    for p in pairs {
+        if p.0 == key { return .Some(p.1.clone()) }
+    }
+    .None
+}
+
+/// A service is served only if it is on the configured list, which holds manageable names only.
+priv fn configured(cfg: Config, name: str) -> bool {
+    valid_service_name(name) && cfg.services.contains(name)
+}
+
+priv fn new_page(move view: View, cfg: Config, started: u64) -> Page needs { std.sys.Fs } {
+    let p = Page { view, init: cfg.init, started_ns: started }
+    if !(cfg.init is .Demo) { p.own_rss = kb_field(std.sys.Fs.read_text("/proc/self/status") ?? "", "VmRSS") }
+    p
+}
+
+priv fn page_response(status: u16, p: Page) -> http.Response {
+    http.Response.text(status, render(p)).with_content_type("text/html; charset=utf-8")
+}
+
+priv fn dashboard(req: http.Request, cfg: Config, before: Option<CpuTicks>, now: Option<CpuTicks>, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process } {
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    let p = new_page(.Dashboard, cfg, started)
+    p.sensors = read_sensors(cfg.init, before, now)
+    p.services = list_services(cfg.init, cfg.services)
+    p.auto_refresh = field(query, "auto") == .Some("1")
+    page_response(200, p)
+}
+
+/// Shows the first service when the query names none. An unknown name is a 404, never a log read.
+priv fn projects(req: http.Request, cfg: Config, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process } {
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    let asked = field(query, "service") ?? (if cfg.services.is_empty() { "" } else { cfg.services[0].clone() })
+    if asked.len() > 0 && !configured(cfg, asked) { return refuse(404, "Unknown service") }
+    let p = new_page(.Projects, cfg, started)
+    p.services = list_services(cfg.init, cfg.services)
+    p.auto_refresh = field(query, "auto") == .Some("1")
+    if asked.len() > 0 { p.logs = .Some(read_logs(cfg.init, asked, parse_count(field(query, "page") ?? "") ?? 0)) }
+    page_response(200, p)
+}
+
+/// Checks `raw`, which is the configured URL on GET and the form field on POST. Empty checks nothing.
+priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { std.sys.Fs, http.Client } {
+    let p = new_page(.Monitor, cfg, started)
+    p.monitor_url = raw.clone()
+    if raw.len() == 0 { return page_response(200, p) }
+    let status: u16 = try {
+        p.health = .Some(check_health(loopback_target(raw, cfg.port.to_u64())?))
+        200
+    } catch {
+        e => { p.monitor_error = .Some(e.message()); 400 },
+    }
+    page_response(status, p)
+}
+
+priv fn api_logs(req: http.Request, cfg: Config) -> http.Response needs { std.sys.Fs, std.sys.Process } {
+    let name = req.param(0) ?? ""
+    if !configured(cfg, name) { return refuse(404, "Unknown service") }
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    http.Response.json(200, read_logs(cfg.init, name, parse_count(field(query, "page") ?? "") ?? 0))
+}
+
+priv fn api_monitor(req: http.Request, cfg: Config) -> http.Response needs { http.Client } {
+    let body = std.text.from_utf8_lossy(req.body_bytes())
+    let ask = std.json.decode<CheckRequest>(body) ?? return refuse(400, "Expected {\"url\": \"http://127.0.0.1:3000/health\"}")
+    try {
+        http.Response.json(200, check_health(loopback_target(ask.url, cfg.port.to_u64())?))
+    } catch {
+        e => refuse(400, e.message()),
+    }
+}
