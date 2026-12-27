@@ -1,0 +1,34 @@
+namespace aeros
+
+priv fn verdict(name: str) -> str {
+    try { assert_manageable(name)?; "ok" } catch {
+        NameError.Invalid => "invalid",
+        NameError.Reserved => "reserved",
+    }
+}
+
+test "plain names pass" {
+    for n in ["samba", "tinynas-web", "app.v2", "a", "worker_1", "my-app.service"] {
+        assert verdict(n) == "ok"
+    }
+}
+
+test "anything that could escape an argument or a path is invalid" {
+    for n in ["", "-rf", ".hidden", "a b", "a;id", "../etc/passwd", "a/b", "a\nb", "a$(id)", "--help", "ñandu"] {
+        assert verdict(n) == "invalid"
+    }
+    assert verdict("a".repeat(64)) == "ok"
+    assert verdict("a".repeat(65)) == "invalid"
+}
+
+test "system services are reserved" {
+    for n in ["sshd", "SSHD", "docker.service", "systemd-journald", "aeros-panel", "cron"] {
+        assert verdict(n) == "reserved"
+    }
+}
+
+test "a list keeps good names once and reports the rest" {
+    let (kept, refused) = parse_service_list("samba, crond ,samba,,sshd,../x")
+    assert std.text.join(kept, " ") == "samba crond"
+    assert std.text.join(refused, " ") == "sshd ../x"
+}

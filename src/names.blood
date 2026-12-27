@@ -1,0 +1,59 @@
+/// Service names: the only user-controlled text that reaches `systemctl`, `journalctl` or a path.
+namespace aeros
+
+/// Units the panel refuses to touch, same list as the Node.js panel.
+priv const RESERVED: [str; 10] = [
+    "aeros-panel", "ssh", "sshd", "systemd", "tailscaled",
+    "cloudflared", "docker", "ufw", "cron", "dbus",
+]
+
+@derive(Eq, Show)
+pub enum NameError {
+    Invalid
+    Reserved
+}
+
+/// `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`. No slash, no space, no leading dash or dot.
+pub fn valid_service_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0 || n > 64 { return false }
+    if !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 1..n {
+        let c = name.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+pub fn reserved_service_name(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    let base = if lower.ends_with(".service") { lower[0..lower.len() - 8].clone() } else { lower.clone() }
+    if base.starts_with("systemd-") { return true }
+    for r in RESERVED {
+        if base == r { return true }
+    }
+    false
+}
+
+/// Fails unless `name` is well formed and is not a system service.
+pub fn assert_manageable(name: str) fails { NameError } {
+    if !valid_service_name(name) { fail .Invalid }
+    if reserved_service_name(name) { fail .Reserved }
+}
+
+/// Splits `a,b,c`, keeping manageable names once each, in order. The second list is what was refused.
+pub fn parse_service_list(raw: str) -> (Vec<str>, Vec<str>) {
+    let kept: Vec<str> = []
+    let refused: Vec<str> = []
+    for part in raw.split(",") {
+        let name = part.trim()
+        if name.is_empty() { continue }
+        let ok = try { assert_manageable(name)?; true } catch { NameError.Invalid | NameError.Reserved => false }
+        if !ok {
+            refused.push(name)
+        } else if !kept.contains(name) {
+            kept.push(name)
+        }
+    }
+    (kept, refused)
+}
