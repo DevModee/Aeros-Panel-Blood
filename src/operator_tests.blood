@@ -1,5 +1,36 @@
 namespace aeros
 
+test "workspace setup requires a clean absolute path" {
+    assert home_path("/home/user/aeros-data")
+    for path in ["", "/", "../data", "/etc/../etc", "/tmp/a b", "/tmp/a/", "/x/./a", "/tmp//a", "/."] {
+        assert !home_path(path)
+    }
+}
+
+test "operator access alone does not grant terminal access" {
+    provide { std.sys.Process.Test, std.sys.Random.Live } {
+        let s = Session {}
+        let cfg = Config { root: "/private" }
+        assert terminal_request(cfg, mut s, "open", "open", "", 1).status == 404
+        cfg.terminal = true
+        for action in ["read", "line", "close", "interrupt"] {
+            assert terminal_request(cfg, mut s, action, "unknown", "", 1).status == 403
+        }
+    }
+}
+
+test "release status reports stopped workers and discards invalid records" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Fs.create_dir_mode("/private", 448u32)?
+        for raw in ["", "bad", "good:unknown:1", "../path:deploy:2", "good:deploy:NaN"] {
+            std.sys.Fs.write_atomic("/private/release", raw)?
+            assert job_status("/private") == ""
+        }
+        std.sys.Fs.write_atomic("/private/release", "good:rollback:failed")?
+        assert job_status("/private") == "good / rollback / failed"
+    }
+}
+
 test "operator rejects service aliases and shell fragments" {
     for n in ["sshd", "ssh.service", "systemd-test", "-f", "/etc", "ok\nbad", "a..b", "app.service"] {
         assert !project_name(n)

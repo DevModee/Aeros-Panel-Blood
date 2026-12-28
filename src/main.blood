@@ -66,7 +66,7 @@ pub fn main() -> u8 {
                 let signals = std.sys.Signals.open([.Int, .Term])?
                 defer signals.close() ?? ()
                 std.sys.Stdio.eprintln("AerosPanel Blood ($mode) on http://127.0.0.1:$port")
-                let options = http.ServeOptions { max_conns: 64, config: http.Config { max_body: 65536 } }
+                let options = http.ServeOptions { max_conns: 64, config: http.Config { max_body: 65536, queue_at_cap: true } }
                 http.serve_on_signals(listener, signals, options, { _ => .Continue })?
             }
             0
