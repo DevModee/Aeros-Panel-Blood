@@ -1,0 +1,96 @@
+/// What the machine is, and what this panel costs it. Read when the page asks.
+namespace aeros
+
+@derive(std.Json, Eq, Show)
+pub struct ServerInfo {
+    pub hostname: str = ""
+    pub os: str = ""
+    pub kernel: str = ""
+    pub uptime_s: Option<u64> = .None
+    pub cpu: str = ""
+    pub cores: Option<u64> = .None
+    pub memory_total: Option<u64> = .None
+    pub disk_total: Option<u64> = .None
+    /// First address that is not loopback, and the interface of the default route.
+    pub ipv4: str = ""
+    pub interface: str = ""
+    pub mac: str = ""
+    pub panel: Footprint = Footprint {}
+}
+
+/// This process, as the kernel counts it.
+@derive(Copy, std.Json, Eq, Show)
+pub struct Footprint {
+    pub rss: Option<u64> = .None
+    /// The part of `rss` no other process could share.
+    pub private_bytes: Option<u64> = .None
+    pub threads: Option<u64> = .None
+    pub binary_bytes: Option<u64> = .None
+}
+
+/// `text` is one of the kernel's one-line files.
+priv fn read_line(path: str) -> str needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(path) ?? "").trim().clone()
+}
+
+/// The value of the first `key : value` line of /proc/cpuinfo or /proc/self/status.
+pub fn colon_field(text: str, key: str) -> Option<str> {
+    for line in text.lines() {
+        if !line.starts_with(key) { continue }
+        let .Some(colon) = (try line.find(":")).ok() else { continue }
+        if line[0..colon].trim() == key { return .Some(line[colon + 1..].trim().clone()) }
+    }
+    .None
+}
+
+/// The interface of the default route in /proc/net/route.
+pub fn default_interface(route: str) -> str {
+    for line in route.lines() {
+        let cols = std.text.split_whitespace(line)
+        if cols.len() > 2 && cols[1] == "00000000" { return cols[0].clone() }
+    }
+    ""
+}
+
+pub fn read_footprint() -> Footprint needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    let size = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/exe"))).ok()
+    Footprint {
+        rss: kb_field(status, "VmRSS"),
+        private_bytes: kb_field(status, "RssAnon"),
+        threads: parse_count(colon_field(status, "Threads") ?? ""),
+        binary_bytes: if size is .Some(s) { .Some(s.len) } else { .None },
+    }
+}
+
+pub fn read_server(init: InitSystem) -> ServerInfo needs { std.sys.Fs, std.sys.Net, Disk } {
+    if init is .Demo { return demo_server() }
+    let sensors = read_sensors(init, .None, .None)
+    let info = ServerInfo {
+        hostname: read_line("/proc/sys/kernel/hostname"),
+        os: env_field(std.sys.Fs.read_text("/etc/os-release") ?? "", "PRETTY_NAME") ?? "",
+        kernel: read_line("/proc/sys/kernel/osrelease"),
+        uptime_s: sensors.uptime_s,
+        cpu: colon_field(std.sys.Fs.read_text("/proc/cpuinfo") ?? "", "model name") ?? "",
+        cores: sensors.cores,
+        memory_total: sensors.memory_total,
+        disk_total: sensors.disk_total,
+        interface: default_interface(std.sys.Fs.read_text("/proc/net/route") ?? ""),
+        panel: read_footprint(),
+    }
+    if info.interface.len() > 0 { info.mac = read_line("/sys/class/net/${info.interface}/address") }
+    for ip in std.sys.Net.local_addrs() ?? [] {
+        let text = ip.text()
+        if !text.starts_with("127.") { info.ipv4 = text; break }
+    }
+    info
+}
+
+/// Addresses from the ranges reserved for documentation.
+priv fn demo_server() -> ServerInfo {
+    ServerInfo {
+        hostname: "demo", os: "Sample Linux", kernel: "0.0.0-demo", uptime_s: .Some(302_400),
+        cpu: "Sample CPU", cores: .Some(4), memory_total: .Some(4_294_967_296), disk_total: .Some(128_849_018_880),
+        ipv4: "192.0.2.10", interface: "eth0", mac: "00:00:5e:00:53:01",
+    }
+}

@@ -1,0 +1,25 @@
+namespace aeros
+
+test "fields and the default route are read from /proc text" {
+    let cpu = "processor\t: 0\nmodel\t\t: 76\nmodel name\t: Intel(R) Celeron(R) CPU  J3160  @ 1.60GHz\n"
+    assert colon_field(cpu, "model name") == .Some("Intel(R) Celeron(R) CPU  J3160  @ 1.60GHz")
+    assert colon_field(cpu, "model") == .Some("76")
+    assert colon_field(cpu, "flags") is .None
+    assert default_interface("Iface\tDestination\tGateway\nwlan0\t000200C0\t00000000\neth0\t00000000\t010200C0\n") == "eth0"
+    assert default_interface("Iface\tDestination\tGateway\n") == ""
+}
+
+test "the footprint comes from the kernel" {
+    provide { std.sys.MemFs } {
+        put("/proc/self/status", "Name:\taeros\nVmRSS:\t     900 kB\nRssAnon:\t     200 kB\nThreads:\t1\n")?
+        let f = read_footprint()
+        assert f.rss == .Some(921_600) && f.private_bytes == .Some(204_800) && f.threads == .Some(1)
+    }
+}
+
+test "addresses are hidden until they are asked for" {
+    let p = Page { view: .Server, init: .Demo, server: ServerInfo { ipv4: "192.0.2.10", mac: "00:00:5e:00:53:01" } }
+    assert !render(p).contains("192.0.2.10") && !render(p).contains("00:00:5e")
+    p.show_ip = true
+    assert render(p).contains("192.0.2.10") && render(p).contains("00:00:5e:00:53:01")
+}
