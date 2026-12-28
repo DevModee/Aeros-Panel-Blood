@@ -23,9 +23,21 @@ pub fn main() -> u8 {
     provide { std.sys.Host, Loopback.Live, StatvfsSys, Disk.Live } {
         let cfg = load_config()
         if std.sys.Env.var("AEROS_HOME") is .Some(root) {
+            let status = std.sys.Fs.read_text("/proc/self/status") ?? ""
+            let user = false
+            for line in status.lines() {
+                if line.starts_with("Uid:") {
+                    let ids = line.split("\t")
+                    user = ids.len() >= 3 && (parse_count(ids[2]) ?? 0) > 0
+                }
+            }
+            if !user || !private_home(root) {
+                std.sys.Stdio.eprintln("Operator mode requires a private directory and an unprivileged Linux account.")
+                return 1
+            }
             cfg.root = root.clone()
             cfg.verifier = (std.sys.Fs.read_text("$root/admin") ?? "").trim().clone()
-            if cfg.init is .Demo || cfg.init is .Unknown || !private_home(root) || !valid_verifier(cfg.verifier) ||
+            if cfg.init is .Demo || cfg.init is .Unknown || !valid_verifier(cfg.verifier) ||
                 (cfg.init is .OpenRc && (std.sys.Env.var("XDG_CONFIG_HOME") != .Some("$root/config") || std.sys.Env.var("XDG_RUNTIME_DIR") != .Some("$root/runtime"))) {
                 std.sys.Stdio.eprintln("Invalid operator configuration. Check Linux init, private AEROS_HOME, admin verifier and XDG paths.")
                 return 1

@@ -61,7 +61,7 @@ pub fn management(cfg: Config, selected: str, notice: str, preview: str) -> str 
         }
         out.push("</section></div><details><summary>Remove service</summary><p>Stops and unregisters this service. Keeps app files, configuration and archives.</p>$f<input name=value required placeholder='Type $n'>${button("remove", "Remove")}</form></details>")
     }
-    out.push("<section class=card><h3>Register a project</h3><p>Place your app in apps/&lt;name&gt; first. New services start stopped.</p>${form("")}<input required name=name2 maxlength=48 placeholder=Project><select name=value><option value=python>Python · server.py</option><option value=node>Node · server.js</option><option value=native>Native · server</option></select>${button("preview", "Preview")}${button("create", "Register")}</form>")
+    out.push("<section class=card><h3>Register a project</h3><p>Place your app in apps/&lt;name&gt; first. New services start stopped.</p>${form("")}<input required name=name2 maxlength=48 placeholder=Project><select name=value><option value=python>Python · server.py</option><option value=node>Node · server.js</option><option value=static>Static · public/ on port 8000</option><option value=java>Java · server.jar</option><option value=native>Native · server</option></select>${button("preview", "Preview")}${button("create", "Register")}</form>")
     if !preview.is_empty() { out.push("<pre>${esc(preview)}</pre>") }
     out.push("</section><section class=card><h3>Settings</h3><p>Public status exposes only managed service names and states on loopback. Alerts use alert.curl.</p>${form("")}")
     out.push(toggle("$root/public", ("publish", "unpublish"), "public status"))

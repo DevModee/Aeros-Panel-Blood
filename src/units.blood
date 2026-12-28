@@ -45,11 +45,18 @@ pub fn unit_text(cfg: Config, name: str, kind: str) -> str {
     let dir = "$root/apps/$name"
     let bin = match kind {
         "node" => "/usr/bin/node",
-        "python" => "/usr/bin/python3",
+        "python" | "static" => "/usr/bin/python3",
+        "java" => "/usr/bin/java",
         "native" => "$dir/server",
         _ => return "",
     }
-    let args = if kind == "node" { "server.js" } else if kind == "python" { "-u server.py" } else { "" }
+    let args = match kind {
+        "node" => "server.js",
+        "python" => "-u server.py",
+        "static" => "-m http.server 8000 --bind 127.0.0.1 --directory public",
+        "java" => "-jar server.jar",
+        _ => "",
+    }
     if cfg.init is .Systemd {
         return "[Unit]\nDescription=Aeros $name\n[Service]\nWorkingDirectory=$dir\nEnvironmentFile=-$root/units/$name.env\nExecStart=$bin $args\nRestart=on-failure\nStandardOutput=append:$root/units/$name.log\nStandardError=inherit\n[Install]\nWantedBy=default.target\n"
     }
