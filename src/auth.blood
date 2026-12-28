@@ -1,0 +1,64 @@
+/// Single operator. Credentials are provisioned outside the HTTP server.
+namespace aeros
+
+@derive(std.Json)
+pub struct Credentials { pub username: str, pub password: str }
+
+pub struct Session {
+    pub digest: str = ""
+    pub until: u64 = 0
+    pub window: u64 = 0
+    pub attempts: u64 = 0
+}
+
+pub fn private_home(root: str) -> bool needs { std.sys.Fs } {
+    if !root.starts_with("/") || root.len() < 2 || root.contains("..") || root.ends_with("/") { return false }
+    for i in 0..root.len() {
+        let c = root.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '/' && c != '-' && c != '_' && c != '.' { return false }
+    }
+    let info = std.sys.Fs.stat(root) ?? return false
+    info.kind is .Dir && (info.mode & 63) == 0
+}
+
+pub fn valid_verifier(record: str) -> bool {
+    let parts = record.split(":")
+    parts.len() == 3 && valid_service_name(parts[0]) && parts[1].len() == 32 && parts[2].len() == 128 &&
+        (try std.enc.hex_decode_vec(parts[1])).ok() is .Some(_) && (try std.enc.hex_decode_vec(parts[2])).ok() is .Some(_)
+}
+
+pub fn password_matches(record: str, input: Credentials) -> bool {
+    if !valid_verifier(record) || input.password.len() > 512 { return false }
+    let parts = record.split(":")
+    let params = std.crypto.ScryptParams.new(14, 8, 1) ?? return false
+    let key = std.crypto.scrypt(input.password, parts[1], params, 64) ?? return false
+    std.crypto.ct_eq(std.enc.hex_str(key.view_of()), parts[2]) && input.username == parts[0]
+}
+
+pub fn session_ok(s: Session, cookies: str, now: u64) -> bool {
+    if now >= s.until || s.digest.is_empty() { return false }
+    for part in cookies.split(";") {
+        let pair = part.trim().split("=")
+        if pair.len() == 2 && pair[0] == "aeros_sid" && pair[1].len() == 64 {
+            return std.crypto.ct_eq(s.digest, std.enc.hex_32(std.crypto.sha256(pair[1])))
+        }
+    }
+    false
+}
+
+pub fn allow_login(mut s: Session, now: u64) -> bool {
+    if now >= s.window { s.attempts = 0; s.window = now + 60_000_000_000 }
+    if s.attempts >= 5 { return false }
+    s.attempts += 1
+    true
+}
+
+pub fn login_screen(code: u16, message: str) -> http.Response {
+    let html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Sign in | AerosPanel</title><link rel=stylesheet href=/style.css><main class=signin><section class=card><img src=/logo.svg width=48 alt=Aeros><h3>Operator login</h3><form method=post action=/login><input required name=username autocomplete=username placeholder=Username><input required type=password name=password autocomplete=current-password placeholder=Password><button class=go>Sign in</button></form><p role=alert>$message</p></section></main>"
+    http.Response.text(code, html).with_content_type("text/html; charset=utf-8")
+}
+
+pub fn session_response(token: str, age: u64, api: bool) -> http.Response {
+    let r = if api { http.Response.text(200, "ok") } else { http.Response.status(303).with_header("Location", "/") }
+    (move r).with_header("Set-Cookie", "aeros_sid=$token; HttpOnly; SameSite=Strict; Path=/; Max-Age=$age")
+}
