@@ -83,17 +83,6 @@ pub fn parse_meminfo(text: str) -> Option<Usage> {
     .Some(Usage { total, used: total - free })
 }
 
-/// Second line of `df -Pk /`: device, blocks, used, available, capacity, mount point.
-pub fn parse_df(text: str) -> Option<Usage> {
-    let lines = text.lines()
-    let .Some(row) = lines.get_view(1) else { return .None }
-    let cols = std.text.split_whitespace(row)
-    if cols.len() < 6 { return .None }
-    let .Some(total) = parse_count(cols[1]) else { return .None }
-    let .Some(used) = parse_count(cols[2]) else { return .None }
-    .Some(Usage { total: total * 1024, used: used * 1024 })
-}
-
 /// `/proc/<pid>/stat`. The command name sits in parentheses and may itself contain `)` or spaces,
 /// so the numeric columns are counted from the last `)`.
 pub fn parse_proc_stat(text: str) -> Option<ProcStat> {
