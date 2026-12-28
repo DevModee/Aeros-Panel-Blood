@@ -1,4 +1,4 @@
-/// Pure parsers for `/proc` and `df` text. Missing or malformed input reads as `None`, never as zero.
+/// Pure parsers for `/proc` text. Missing or malformed input reads as `None`, never as zero.
 namespace aeros
 
 /// Aggregate CPU ticks since boot.
