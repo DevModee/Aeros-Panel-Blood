@@ -1,4 +1,4 @@
-/// AerosPanel vertical slice: one process, one binary, loopback only.
+/// AerosPanel entry points. The HTTP listener is loopback only.
 namespace aeros
 
 priv const DEMO_SERVICES: str = "web-api,postgres,media-server,nightly-backup"
@@ -31,6 +31,9 @@ pub fn main() -> u8 {
                     user = ids.len() >= 3 && (parse_count(ids[2]) ?? 0) > 0
                 }
             }
+            if user && std.sys.Env.arg(0) == .Some("init") {
+                return init_home(root)
+            }
             if !user || !private_home(root) {
                 std.sys.Stdio.eprintln("Operator mode requires a private directory and an unprivileged Linux account.")
                 return 1
@@ -42,6 +45,10 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("Invalid operator configuration. Check Linux init, private AEROS_HOME, admin verifier and XDG paths.")
                 return 1
             }
+        }
+        if std.sys.Env.arg(0) is .Some(_) {
+            std.sys.Stdio.eprintln("Usage: AEROS_HOME=/absolute/new/path aeros init [--stdin], or aeros to serve")
+            return 1
         }
         if std.sys.Env.var("AEROS_DAILY") == .Some("1") {
             if cfg.root.is_empty() { return 1 }

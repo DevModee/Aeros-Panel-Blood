@@ -11,12 +11,17 @@ pub struct Session {
     pub attempts: u64 = 0
 }
 
-pub fn private_home(root: str) -> bool needs { std.sys.Fs } {
+pub fn home_path(root: str) -> bool {
     if !root.starts_with("/") || root.len() < 2 || root.contains("..") || root.ends_with("/") { return false }
     for i in 0..root.len() {
         let c = root.byte(i)
         if !std.text.is_ascii_alnum(c) && c != '/' && c != '-' && c != '_' && c != '.' { return false }
     }
+    !root.contains("//") && !root.contains("/./") && !root.ends_with("/.")
+}
+
+pub fn private_home(root: str) -> bool needs { std.sys.Fs } {
+    if !home_path(root) { return false }
     let info = std.sys.Fs.stat(root) ?? return false
     info.kind is .Dir && (info.mode & 63) == 0
 }
