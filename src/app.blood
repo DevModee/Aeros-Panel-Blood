@@ -30,7 +30,7 @@ priv fn cpu_store(move first: CpuMemory) -> std.sync.Shared<std.sync.Mutex<CpuMe
 }
 
 /// `first` is the CPU sample taken at start, so the first page already has a usage figure.
-pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, Loopback, Disk } {
+pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, Loopback, Disk } {
     /// The previous CPU sample. Usage is the difference between two requests, so nothing polls.
     let last_cpu: std.sync.Shared<std.sync.Mutex<CpuMemory>> = cpu_store(move first)
 
@@ -55,6 +55,10 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
         b.add(.Post, "/login", 15)?
         b.add(.Post, "/api/auth/login", 16)?
         b.add(.Post, "/logout", 17)?
+        b.add(.Get, "/manage", 18)?
+        b.add(.Post, "/manage", 19)?
+        b.add(.Get, "/api/status", 20)?
+        b.add(.Post, "/hooks/{name}", 21)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -67,6 +71,10 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
             http.unmatched_response(req) ?? http.Response.status(404)
         } else if cfg.root.is_empty() && req.route_id() >= 14 {
             refuse(403, "Operator mode disabled")
+        } else if req.route_id() == 20 {
+            public_status(cfg)
+        } else if req.route_id() == 21 {
+            signed_push(req, cfg)
         } else if req.route_id() == 14 {
             login_screen(200, "")
         } else if req.route_id() == 15 || req.route_id() == 16 {
@@ -81,7 +89,7 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                     dashboard(req, cfg, before, now, started)
                 },
                 1 => projects(req, cfg, started),
-                2 => monitor(cfg, cfg.monitor_url, started),
+                2 => monitor(cfg, if cfg.root.is_empty() { cfg.monitor_url.clone() } else { std.sys.Fs.read_text("${cfg.root}/monitor") ?? cfg.monitor_url.clone() }, started),
                 3 => monitor(cfg, field(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())), "url") ?? "", started),
                 4 => http.Response.json(200, Alive { status: "ok", init: cfg.init.label() }),
                 5 => http.Response.json(200, list_services(cfg.init, cfg.services)),
@@ -100,11 +108,60 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                     Shared.with_mutex(session, { mut s => s.digest = "" })
                     session_response("", 0, false)
                 },
+                18 | 19 => operator_view(req, cfg, started),
                 _ => http.Response.status(404),
             }
         }
         secured(move answer)
     }
+}
+
+@derive(std.Json)
+struct PublicRow { name: str, state: str }
+
+priv fn public_status(cfg: Config) -> http.Response needs { std.sys.Fs, std.sys.Process } {
+    if !marked("${cfg.root}/public") { return http.Response.status(404) }
+    let rows: Vec<PublicRow> = []
+    for name in managed_names(cfg) {
+        rows.push(PublicRow { name: name.clone(), state: user_row(cfg, name).state })
+    }
+    http.Response.json(200, rows)
+}
+
+priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let p = new_page(.Manage, cfg, started)
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    let name = field(query, "name") ?? ""
+    let notice = if field(query, "done") == .Some("1") { "Operation completed." } else { "" }
+    let preview = ""
+    let status: u16 = 200
+    if req.method() is .Post {
+        let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+        let op = field(form, "action") ?? ""
+        name = field(form, if op == "create" || op == "preview" { "name2" } else { "name" }) ?? ""
+        if !name.is_empty() && !project_name(name) { return refuse(400, "Invalid project") }
+        let value = field(form, "value") ?? ""
+        if op == "preview" {
+            preview = unit_text(cfg, name, value)
+            if preview.is_empty() { return refuse(400, "Invalid template") }
+        } else {
+            let port = parse_count(field(form, "port") ?? "") ?? 0
+            try {
+                operate(cfg, name, op, value, port)?
+                return http.Response.status(303).with_header("Location", "/manage?done=1&name=$name")
+            } catch {
+                std.sys.IoError { .. } => {
+                    status = 409
+                    notice = "Operation failed. Check project files, settings, permissions and installed tools."
+                    if marked("${cfg.root}/alerts") && managed(cfg, name) {
+                        notify_failure(cfg, name, "operation-failed") ?? ()
+                    }
+                },
+            }
+        }
+    }
+    p.content = management(cfg, name, notice, preview)
+    page_response(status, p)
 }
 
 priv fn sign_in(req: http.Request, cfg: Config, session: Shared<Mutex<Session>>, now: u64) -> http.Response needs { std.sys.Random } {
@@ -170,7 +227,7 @@ priv fn configured(cfg: Config, name: str) -> bool {
 }
 
 priv fn new_page(move view: View, cfg: Config, started: u64) -> Page needs { std.sys.Fs } {
-    let p = Page { view, init: cfg.init, started_ns: started }
+    let p = Page { view, operator: !cfg.root.is_empty(), init: cfg.init, started_ns: started }
     if !(cfg.init is .Demo) { p.own_rss = kb_field(std.sys.Fs.read_text("/proc/self/status") ?? "", "VmRSS") }
     p
 }
