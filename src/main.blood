@@ -64,14 +64,12 @@ pub fn main() -> u8 {
         let mode = cfg.init.label()
         let first_cpu = CpuMemory { ticks: read_cpu_ticks() }
         try {
-            provide { Panel(move cfg, move first_cpu) } {
+            provide { Panel(move cfg, move first_cpu), StreamSys, Streams, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
                 let listener = http.listen(port)?
                 defer { std.sys.Net.close(move listener) ?? () }
-                let signals = std.sys.Signals.open([.Int, .Term])?
-                defer signals.close() ?? ()
                 std.sys.Stdio.eprintln("AerosPanel Blood ($mode) on http://127.0.0.1:$port")
                 let options = http.ServeOptions { max_conns: 64, config: http.Config { max_body: 65536, queue_at_cap: true } }
-                http.serve_on_signals(listener, signals, options, { _ => .Continue })?
+                http.serve_exchange_on(listener, options)?
             }
             0
         } catch {

@@ -1,0 +1,58 @@
+namespace aeros
+
+pub extern service StreamSys {
+    @target(os: "linux") fn stage(source: [u8], seconds: u64) -> u64 = "panel_stage";
+    @target(os: "linux") fn attach(id: u64, fd: i32) = "panel_attach";
+    @target(os: "linux") fn revoke() = "panel_revoke";
+}
+
+pub fn log_source(cfg: Config, name: str) -> str needs { std.sys.Fs } {
+    if name.starts_with("ab-") && managed(cfg, name[3..]) {
+        return "f:${cfg.root}/units/${name[3..]}.log"
+    }
+    if cfg.init is .Systemd { return "j:$name" }
+    if cfg.init is .OpenRc {
+        for file in ["/var/log/$name.log", "/var/log/$name.err.log"] {
+            if std.sys.Fs.exists(file) ?? false { return "f:$file" }
+        }
+        return "s:$name"
+    }
+    ""
+}
+
+/// Authorization, host and origin checks are performed in the same App handler as HTTP.
+/// Upgrade only an approved route and hand the detached descriptor to a bounded bridge.
+pub layer Streams: http.Exchange needs { http.App, StreamSys } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let route = req.route_id()
+        let r = http.App.handle(mut req)
+        if !(std.os.target() is .Linux) { return .Reply(move r) }
+        if (route == 15 || route == 16 || route == 17) && r.header("Set-Cookie") is .Some(_) {
+            StreamSys.revoke()
+        }
+        if (route != 25 && route != 26) || r.status != 200 { return .Reply(move r) }
+        let accept = http.websocket_accept_key(req.header("sec-websocket-key") ?? "")
+        if accept.is_empty() || req.header("sec-websocket-version") != .Some("13") ||
+            std.text.ascii_lower_str(req.header("upgrade") ?? "") != "websocket" {
+            return .Reply(http.Response.status(400))
+        }
+        let head = http.ResponseHead.new(101)
+        head.headers.set("Connection", "Upgrade") ?? return .Reply(http.Response.status(400))
+        head.headers.set("Upgrade", "websocket") ?? return .Reply(http.Response.status(400))
+        head.headers.set("Sec-WebSocket-Accept", accept) ?? return .Reply(http.Response.status(400))
+        if route == 26 { head.headers.set("Sec-WebSocket-Protocol", "aeros") ?? return .Reply(http.Response.status(400)) }
+        let seconds = parse_count(r.header("X-Stream-TTL") ?? "") ?? 0
+        let id = StreamSys.stage(r.body.as_bytes(), seconds)
+        if id == 0 { return .Reply(http.Response.status(503)) }
+        .Upgrade { head: move head, flight: http.FlightId.new(id) }
+    }
+
+    fn on_upgrade(_meta: http.RequestMeta, flight: http.FlightId, move d: http.DetachedConn) -> Option<http.DetachedConn> {
+        if std.os.target() is .Linux && d.buffered_view().len() == 0 {
+            StreamSys.attach(flight.raw(), d.fd())
+        }
+        .Some(move d)
+    }
+}

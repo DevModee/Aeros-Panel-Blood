@@ -1,14 +1,14 @@
 /// AerosPanel in Blood: monitoring and user service management in one binary.
 Package {
     name: "aeros"
-    version: "0.4.1"
+    version: "0.5.0"
     src: "src"
     entry: "aeros.main"
     toolchain: "0.0.25"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     ffi: Ffi {
         symbols: ["statvfs", "panel_*"]
-        linux: Link { c_sources: ["native/store.c"], libs: ["sqlite3"] }
+        linux: Link { c_sources: ["native/store.c", "native/streams.c"], libs: ["sqlite3"] }
     }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
