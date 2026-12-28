@@ -79,6 +79,8 @@ pub fn control(cfg: Config, name: str, action: str) needs { std.sys.Process } fa
     }
     if cfg.init is .Systemd {
         execute("systemctl", ["--user", action.clone(), "ab-$name.service"])?
+        // disable removes the link as well as the default.target dependency.
+        if action == "disable" { execute("systemctl", ["--user", "link", unit_path(cfg, name)])? }
     } else if cfg.init is .OpenRc {
         if action == "enable" || action == "disable" {
             let op = if action == "enable" { "add" } else { "del" }
@@ -106,7 +108,9 @@ pub fn create_unit(cfg: Config, name: str, kind: str) needs { std.sys.Fs, std.sy
 
 pub fn remove_unit(cfg: Config, name: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     control(cfg, name, "stop")?
-    if cfg.init is .Systemd || (std.sys.Fs.exists("${cfg.root}/config/rc/runlevels/default/ab-$name") ?? false) {
+    if cfg.init is .Systemd {
+        execute("systemctl", ["--user", "disable", "ab-$name.service"])?
+    } else if (std.sys.Fs.exists("${cfg.root}/config/rc/runlevels/default/ab-$name") ?? false) {
         control(cfg, name, "disable")?
     }
     std.sys.Fs.remove(unit_path(cfg, name))?

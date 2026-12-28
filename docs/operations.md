@@ -4,12 +4,12 @@ Run as a dedicated unprivileged Linux user with a working user service manager. 
 
 ## First run
 
-Use a new absolute path with simple ASCII characters. Python 3 with scrypt provisions the verifier once. It is also used by the test and benchmark tools. The server itself is Blood.
+Use a new absolute path with simple ASCII characters. The Blood binary creates the private directories and password verifier. Python is only needed for the test tools, benchmarks and Python-based app templates.
 
 ```sh
 umask 077
 export AEROS_HOME="$HOME/aeros-data"
-python3 tools/setup.py "$AEROS_HOME"
+./dist/aeros-linux-x64 init
 
 # OpenRC only. Keep the normal login environment for systemd --user.
 export XDG_CONFIG_HOME="$AEROS_HOME/config"
@@ -46,4 +46,4 @@ Open **Operations**, enter `site`, choose Static, preview and register. Start th
 
 ## Reproduce the integration test
 
-On Alpine with OpenRC user support, Python 3, Git, tar, curl and OpenSSL, run `python3 tools/smoke.py ./dist/aeros-linux-x64` as an unprivileged user. It uses a temporary private root and loopback ports 17083 through 17088. It runs an isolated Caddy configuration if the CLI is on PATH. No production account, webhook or project is needed.
+On Alpine with OpenRC user support or Ubuntu with a working systemd user bus, Python 3, Git, tar, curl and OpenSSL, run `python3 tools/smoke.py ./dist/aeros-linux-x64` as an unprivileged user. It uses a temporary private root and loopback ports 17083 through 17088. It runs an isolated Caddy configuration if the CLI is on PATH. No production account, webhook or project is needed.

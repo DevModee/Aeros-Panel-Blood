@@ -1,5 +1,4 @@
-"""Exercise Linux user services in a fresh private OpenRC workspace."""
-import getpass
+"""Exercise Linux user services in a fresh private OpenRC or systemd workspace."""
 import hashlib
 import hmac
 import http.client
@@ -9,7 +8,6 @@ import threading
 import json
 import os
 from pathlib import Path
-import runpy
 import secrets
 import shutil
 import subprocess
@@ -116,11 +114,18 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp) / "panel"
     origin = Path(tmp) / "origin"
     password = secrets.token_hex(24)
-    getpass.getpass = lambda *_: password
-    sys.argv = ["setup.py", str(root)]
-    runpy.run_path(str(Path(__file__).with_name("setup.py")))
-    os.environ.update(AEROS_HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
-                      XDG_RUNTIME_DIR=str(root / "runtime"), AEROS_PORT="17083")
+    os.environ.update(AEROS_HOME=str(root), AEROS_PORT="17083")
+    subprocess.run([binary, "init", "--stdin"], input=password.encode(), check=True)
+    assert root.stat().st_mode & 0o777 == 0o700
+    assert subprocess.run([binary, "init", "--stdin"], input=b"cannot-overwrite").returncode != 0
+    systemd = Path("/run/systemd/system").exists()
+    if systemd:
+        run("systemctl", "--user", "show-environment")
+        if subprocess.run(["systemctl", "--user", "cat", "ab-demo.service"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            sys.exit("ab-demo.service is already registered")
+    else:
+        os.environ.update(XDG_CONFIG_HOME=str(root / "config"), XDG_RUNTIME_DIR=str(root / "runtime"))
     run("git", "init", "-q", "-b", "main", origin)
     commit("first")
     app = root / "apps/demo"
@@ -135,7 +140,7 @@ with tempfile.TemporaryDirectory() as tmp:
         request("/login", dict(username="admin", password=password), 403, {"Origin": "http://evil.example"})
         _, response = request("/login", dict(username="admin", password=password), 303)
         cookie = response.getheader("Set-Cookie").split(";")[0]
-        assert "openrc-run" in action("preview", "python", 200)
+        assert ("[Service]" if systemd else "openrc-run") in action("preview", "python", 200)
         action("start", name="sshd", code=400)
         action("create", "python")
         action("env", "APP_X=$(id)", 409)
@@ -214,9 +219,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert app.exists()
         request("/logout", {}, 303)
         request("/api/sensors", code=401)
-        print("OpenRC operator smoke passed")
+        print("systemd operator smoke passed" if systemd else "OpenRC operator smoke passed")
     finally:
-        if (root / "config/rc/init.d/ab-demo").exists():
+        if systemd and (root / "units/ab-demo.service").exists():
+            subprocess.run(["systemctl", "--user", "disable", "--now", "ab-demo.service"])
+        if not systemd and (root / "config/rc/init.d/ab-demo").exists():
             subprocess.run(["rc-service", "--user", "ab-demo", "stop"])
         panel.terminate()
         panel.wait(5)
