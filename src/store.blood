@@ -1,0 +1,60 @@
+namespace aeros
+
+pub extern service StoreSys {
+    @target(os: "linux") fn open(path: [u8]) -> i32 = "panel_open";
+    @target(os: "linux") fn get(key: [u8], mut value: [u8]) -> i32 = "panel_read";
+    @target(os: "linux") fn put(key: [u8], value: [u8]) -> i32 = "panel_write";
+}
+
+pub service State {
+    fn read(root: str, key: str) -> str fails { std.sys.IoError };
+    fn write(root: str, key: str, value: str) fails { std.sys.IoError };
+}
+
+pub layer State.Files: State needs { std.sys.Fs } {
+    fn read(root: str, key: str) -> str fails { std.sys.IoError } {
+        std.sys.Fs.read_text("$root/$key") ?? fail std.sys.io(.NotFound, "state")
+    }
+    fn write(root: str, key: str, value: str) fails { std.sys.IoError } {
+        std.sys.Fs.write_atomic("$root/$key", value)?
+    }
+}
+
+pub layer State.Live: State needs { StoreSys } {
+    fn read(_root: str, key: str) -> str fails { std.sys.IoError } {
+        let buf: [u8; 8192] = [0; 8192]
+        let n = StoreSys.get(key, mut buf)
+        if n == -2 { fail std.sys.io(.NotFound, "state") }
+        if n < 0 { fail std.sys.io(.Invalid, "state") }
+        std.text.from_utf8_lossy(buf[0..n.to_u64()])
+    }
+    fn write(_root: str, key: str, value: str) fails { std.sys.IoError } {
+        if StoreSys.put(key, value) != 0 { fail std.sys.io(.Invalid, "state") }
+    }
+}
+
+priv fn import_key(root: str, key: str) needs { std.sys.Fs, State } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$root/$key")? {
+        let v = std.sys.Fs.read_text("$root/$key") ?? fail std.sys.io(.Invalid, "legacy")
+        State.write(root, key, v)?
+    }
+}
+
+/// Old files are kept intact for rollback. Import is idempotent until the version is committed.
+pub fn migrate(root: str) needs { std.sys.Fs, State, StoreSys } fails { std.sys.IoError } {
+    if StoreSys.open("$root/panel.db") != 0 { fail std.sys.io(.Invalid, "database") }
+    let lock = std.sys.Fs.lock_path("$root/migration")?
+    defer std.sys.Fs.Lock.release(move lock)
+    let version = State.read(root, "schema") ?? ""
+    if version == "1" { return }
+    if !version.is_empty() { fail std.sys.io(.Invalid, "schema") }
+    for key in ["admin", "public", "alerts", "monitor", "samples", "release"] { import_key(root, key)? }
+    for entry in std.sys.Fs.list("$root/units")? {
+        for suffix in [".daily", ".hook", ".previous", ".delivery"] {
+            if entry.name.ends_with(suffix) && project_name(entry.name[0..entry.name.len() - suffix.len()]) {
+                import_key(root, "units/${entry.name}")?
+            }
+        }
+    }
+    State.write(root, "schema", "1")?
+}

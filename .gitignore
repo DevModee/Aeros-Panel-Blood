@@ -2,6 +2,7 @@
 /.blood/
 *.exe
 *.db
+*.db-*
 .env
 .env.*
 *.log
