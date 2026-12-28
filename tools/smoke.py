@@ -46,6 +46,16 @@ def action(op, value="", code=303, name="demo"):
     return request("/manage", dict(action=op, name=name, name2=name, value=value), code)[0]
 
 
+def wait_job(expected="succeeded"):
+    for _ in range(160):
+        state = request("/api/job")[0]
+        if not state.endswith(" / running"):
+            assert state.endswith(" / " + expected), state
+            return
+        time.sleep(0.1)
+    raise RuntimeError("release did not finish")
+
+
 def expect_version(version):
     for _ in range(40):
         try:
@@ -184,13 +194,22 @@ with tempfile.TemporaryDirectory() as tmp:
         build.chmod(0o700)
         commit("second")
         build.write_text('#!/bin/sh\nexit 1\n')
-        action("deploy", code=409)
+        action("deploy")
+        wait_job("failed")
         expect_version("first")
         build.write_text('#!/bin/sh\ntest -f "$1/server.py" && touch "$1/../built"\n')
+        build.write_text('#!/bin/sh\nsleep 2\ntouch "$1/../built"\n')
+        started = time.monotonic()
         action("deploy")
+        assert request("/api/job")[0].endswith(" / running")
+        request("/api/sensors")
+        action("deploy", code=409)
+        assert time.monotonic() - started < 2
+        wait_job()
         expect_version("second")
         assert (app.parent / "built").exists()
         action("rollback")
+        wait_job()
         expect_version("first")
         key = secrets.token_hex(32)
         (root / "units/demo.key").write_text(key)
@@ -198,7 +217,8 @@ with tempfile.TemporaryDirectory() as tmp:
         body = json.dumps({"ref": "refs/heads/main", "after": commit("third"), "repository": {"name": "demo"}}).encode()
         request("/hooks/demo", body, 403, auth=False)
         headers = {"X-Hub-Signature-256": "sha256=" + hmac.new(key.encode(), body, hashlib.sha256).hexdigest()}
-        request("/hooks/demo", body, headers=headers, auth=False)
+        request("/hooks/demo", body, 202, headers=headers, auth=False)
+        wait_job()
         expect_version("third")
         request("/hooks/demo", body, 409, headers, False)
         action("monitor", "http://127.0.0.1:17084/")

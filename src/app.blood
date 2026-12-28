@@ -59,6 +59,7 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
         b.add(.Post, "/manage", 19)?
         b.add(.Get, "/api/status", 20)?
         b.add(.Post, "/hooks/{name}", 21)?
+        b.add(.Get, "/api/job", 22)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -108,6 +109,7 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                     Shared.with_mutex(session, { mut s => s.digest = "" })
                     session_response("", 0, false)
                 },
+                22 => http.Response.text(200, job_status(cfg.root)),
                 18 | 19 => operator_view(req, cfg, started),
                 _ => http.Response.status(404),
             }
@@ -149,6 +151,9 @@ priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Resp
             let port = parse_count(field(form, "port") ?? "") ?? 0
             try {
                 operate(cfg, name, op, value, port)?
+                if op == "deploy" || op == "rollback" {
+                    return http.Response.status(303).with_header("Location", "/manage?name=$name")
+                }
                 return http.Response.status(303).with_header("Location", "/manage?done=1&name=$name")
             } catch {
                 std.sys.IoError { .. } => {
