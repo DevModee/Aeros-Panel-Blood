@@ -7,11 +7,15 @@
 
 # AerosPanel Blood
 
+[![Written in Blood](https://img.shields.io/badge/Written_in-Blood-a31d32?style=flat-square)](src/main.blood)
+
 A rewrite of [AerosPanel](https://github.com/DevModee/Aeros-Panel) in [Blood](https://github.com/anomalyco/blood). One static binary, server-rendered pages, no Node runtime for the panel.
 
 ![User service controls on Alpine](docs/operations.png)
 
 </div>
+
+The [panel source and unit tests](src/) are Blood. GitHub Linguist does not yet recognize `.blood` files, so its language chart counts the Python test and benchmark scripts and the JavaScript benchmark control.
 
 Version 0.3.0 manages user services, deploys Git revisions, rolls back builds, creates backups and configures Caddy. The original monitoring views are still available. The default is read-only. **[Set up operator mode](docs/operations.md)** to enable authentication and writes.
 
