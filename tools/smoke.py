@@ -185,6 +185,32 @@ def check_terminal():
     print("Interactive terminal and origin checks passed")
 
 
+def database_open():
+    for fd in Path(f"/proc/{panel.pid}/fd").iterdir():
+        try:
+            if fd.readlink() == root / "panel.db":
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def check_resume():
+    # Exercise the idle transition after both interactive streams and a real job.
+    assert database_open()
+    for _ in range(80):
+        time.sleep(.1)
+        if not database_open() and len(list(Path(f"/proc/{panel.pid}/task").iterdir())) == 1:
+            break
+    else:
+        raise RuntimeError("idle cleanup did not finish")
+    rss = next(row for row in Path(f"/proc/{panel.pid}/smaps_rollup").read_text().splitlines()
+               if row.startswith("Rss:"))
+    assert request("/api/job")[0] == "demo / backup / succeeded"
+    assert database_open()
+    print("Resumed authenticated SQLite access after idle,", rss)
+
+
 def wait_job(expected="succeeded"):
     for _ in range(160):
         state = request("/api/job")[0]
@@ -323,6 +349,10 @@ with tempfile.TemporaryDirectory() as tmp:
         sock, stream = websocket("/ws/logs/ab-demo")
         with sock, stream:
             read_until(stream, b"GET /")
+            if binary.name != "aeros-linux-386":
+                request("/api/job")
+                time.sleep(6)
+                assert database_open(), "closed SQLite while following logs"
             with (root / "units/demo.log").open("a") as log:
                 log.write("appended line\n")
             read_until(stream, b"appended line")
@@ -373,6 +403,8 @@ with tempfile.TemporaryDirectory() as tmp:
             assert saved["release"] == "demo:backup:succeeded"
             assert saved["public"] == "on" and saved["admin"].startswith("admin:")
             assert password not in (root / "panel.db").read_bytes().decode(errors="ignore")
+        if binary.name != "aeros-linux-386":
+            check_resume()
         action("daily")
         run("env", "AEROS_DAILY=1", binary)
         archives = list((root / "archives").glob("*.tar.gz"))
