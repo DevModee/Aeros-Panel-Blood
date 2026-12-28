@@ -13,7 +13,7 @@ fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
     let fallback = if cfg.init is .Demo { DEMO_SERVICES } else { "" }
     let (kept, refused) = parse_service_list(std.sys.Env.var("AEROS_SERVICES") ?? fallback)
-    for name in refused { std.sys.Stdio.eprintln("Skipping service $name: invalid or reserved name") }
+    for _ in refused { std.sys.Stdio.eprintln("Skipping invalid or reserved service") }
     cfg.services = kept
     cfg.monitor_url = std.sys.Env.var("AEROS_MONITOR_URL") ?? ""
     cfg
@@ -22,6 +22,15 @@ fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 pub fn main() -> u8 {
     provide { std.sys.Host, Loopback.Live, StatvfsSys, Disk.Live } {
         let cfg = load_config()
+        if std.sys.Env.var("AEROS_HOME") is .Some(root) {
+            cfg.root = root.clone()
+            cfg.verifier = (std.sys.Fs.read_text("$root/admin") ?? "").trim().clone()
+            if cfg.init is .Demo || cfg.init is .Unknown || !private_home(root) || !valid_verifier(cfg.verifier) ||
+                (cfg.init is .OpenRc && (std.sys.Env.var("XDG_CONFIG_HOME") != .Some("$root/config") || std.sys.Env.var("XDG_RUNTIME_DIR") != .Some("$root/runtime"))) {
+                std.sys.Stdio.eprintln("Invalid operator configuration. Check Linux init, private AEROS_HOME, admin verifier and XDG paths.")
+                return 1
+            }
+        }
         let port = cfg.port
         let mode = cfg.init.label()
         let first_cpu = CpuMemory { ticks: read_cpu_ticks() }

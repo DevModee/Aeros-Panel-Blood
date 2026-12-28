@@ -2,6 +2,8 @@
 namespace aeros
 
 pub struct Config {
+    pub root: str = ""
+    pub verifier: str = ""
     pub port: u16 = 7080
     pub init: InitSystem = .Unknown
     pub services: Vec<str> = []
@@ -28,9 +30,11 @@ priv fn cpu_store(move first: CpuMemory) -> std.sync.Shared<std.sync.Mutex<CpuMe
 }
 
 /// `first` is the CPU sample taken at start, so the first page already has a usage figure.
-pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Net, Loopback, Disk } {
+pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, Loopback, Disk } {
     /// The previous CPU sample. Usage is the difference between two requests, so nothing polls.
     let last_cpu: std.sync.Shared<std.sync.Mutex<CpuMemory>> = cpu_store(move first)
+
+    let session: Shared<Mutex<Session>> = std.sync.Shared.new_mutex<Session>(Session {})
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
@@ -47,6 +51,10 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
         b.add(.Get, "/favicon.svg", 11)?
         b.add(.Get, "/server", 12)?
         b.add(.Get, "/api/server", 13)?
+        b.add(.Get, "/login", 14)?
+        b.add(.Post, "/login", 15)?
+        b.add(.Post, "/api/auth/login", 16)?
+        b.add(.Post, "/logout", 17)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -57,6 +65,15 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
             refuse(403, "Cross-origin request blocked")
         } else if http.unmatched_response(req) is .Some(_) {
             http.unmatched_response(req) ?? http.Response.status(404)
+        } else if cfg.root.is_empty() && req.route_id() >= 14 {
+            refuse(403, "Operator mode disabled")
+        } else if req.route_id() == 14 {
+            login_screen(200, "")
+        } else if req.route_id() == 15 || req.route_id() == 16 {
+            sign_in(req, cfg, session, started)
+        } else if !cfg.root.is_empty() && req.route_id() != 4 && !(req.route_id() >= 9 && req.route_id() <= 11) &&
+            !Shared.with_mutex(session, { mut s => session_ok(s, req.header("cookie") ?? "", started) }) {
+            if req.route_id() == 0 { login_screen(200, "") } else { refuse(401, "Sign in required") }
         } else {
             match req.route_id() {
                 0 => {
@@ -79,11 +96,36 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                 11 => asset(http.Response.text(200, FAVICON_SVG.clone()), "image/svg+xml"),
                 12 => server(req, cfg, started),
                 13 => http.Response.json(200, read_server(cfg.init)),
+                17 => {
+                    Shared.with_mutex(session, { mut s => s.digest = "" })
+                    session_response("", 0, false)
+                },
                 _ => http.Response.status(404),
             }
         }
         secured(move answer)
     }
+}
+
+priv fn sign_in(req: http.Request, cfg: Config, session: Shared<Mutex<Session>>, now: u64) -> http.Response needs { std.sys.Random } {
+    let api = req.route_id() == 16
+    let body = std.text.from_utf8_lossy(req.body_bytes())
+    let input = if api {
+        std.json.decode<Credentials>(body) ?? return refuse(400, "Invalid login")
+    } else {
+        let form = http.Form.parse(body)
+        Credentials { username: field(form, "username") ?? "", password: field(form, "password") ?? "" }
+    }
+    if !Shared.with_mutex(session, { mut s => allow_login(mut s, now) }) { return refuse(429, "Try again in one minute") }
+    if !password_matches(cfg.verifier, input) { return login_screen(401, "Invalid credentials") }
+    let bytes = std.sys.Random.bytes(32) ?? return refuse(503, "Session unavailable")
+    let token = std.enc.hex_str(bytes.view_of())
+    Shared.with_mutex(session, { mut s =>
+        s.digest = std.enc.hex_32(std.crypto.sha256(token))
+        s.until = now + 28_800_000_000_000
+        s.attempts = 0
+    })
+    session_response(token, 28800, api)
 }
 
 priv fn secured(move r: http.Response) -> http.Response {

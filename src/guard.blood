@@ -1,4 +1,4 @@
-/// Request checks. The panel has no login: it only listens on loopback, and these rules stop a web
+/// Request checks. The listener is loopback only. These rules stop a web
 /// page open in the same browser from reaching it.
 namespace aeros
 
