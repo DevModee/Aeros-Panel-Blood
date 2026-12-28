@@ -9,16 +9,16 @@ pub fn override_backup(root: str, forced: bool) needs { std.sys.Fs, std.sys.Cloc
     std.sys.Fs.write_atomic("$root/fallback/override.json", std.json.encode(value))?
 }
 
-pub fn monitor_details(root: str, h: Health) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let path = "$root/samples"
-    let samples = (std.sys.Fs.read_text(path) ?? "").lines()
+pub fn monitor_details(root: str, h: Health) -> str needs { State, std.sys.Fs, std.sys.Clock } {
+    let path = "samples"
+    let samples = (State.read(root, path) ?? "").lines()
     let state = if h.reachable { "up" } else { "down" }
     let now = std.sys.Clock.wall().ns
     let history = ""
     let start = if samples.len() > 19 { samples.len() - 19 } else { 0 }
     for i in start..samples.len() { history.push("${samples[i]}\n") }
     history.push("${now / 1_000_000}  $state  ${show_micros(h.latency_us)}\n")
-    let saved = try { std.sys.Fs.write_atomic(path, history)?; true } catch { std.sys.IoError { .. } => false }
+    let saved = try { State.write(root, path, history)?; true } catch { std.sys.IoError { .. } => false }
     let out = "<section class=card><h3>Recent checks · all targets · Unix ms</h3><pre>${esc(history)}</pre>"
     if !saved { out.push("<p>History could not be saved.</p>") }
     let dir = "$root/fallback"

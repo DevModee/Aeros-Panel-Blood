@@ -31,7 +31,7 @@ priv fn cpu_store(move first: CpuMemory) -> std.sync.Shared<std.sync.Mutex<CpuMe
 }
 
 /// `first` is the CPU sample taken at start, so the first page already has a usage figure.
-pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, Loopback, Disk } {
+pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { State, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, Loopback, Disk } {
     /// The previous CPU sample. Usage is the difference between two requests, so nothing polls.
     let last_cpu: std.sync.Shared<std.sync.Mutex<CpuMemory>> = cpu_store(move first)
 
@@ -95,7 +95,7 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                     dashboard(req, cfg, before, now, started)
                 },
                 1 => projects(req, cfg, started),
-                2 => monitor(cfg, if cfg.root.is_empty() { cfg.monitor_url.clone() } else { std.sys.Fs.read_text("${cfg.root}/monitor") ?? cfg.monitor_url.clone() }, started),
+                2 => monitor(cfg, if cfg.root.is_empty() { cfg.monitor_url.clone() } else { State.read(cfg.root, "monitor") ?? cfg.monitor_url.clone() }, started),
                 3 => monitor(cfg, field(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())), "url") ?? "", started),
                 4 => http.Response.json(200, Alive { status: "ok", init: cfg.init.label() }),
                 5 => http.Response.json(200, panel_services(cfg)),
@@ -133,8 +133,8 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
 @derive(std.Json)
 struct PublicRow { name: str, state: str }
 
-priv fn public_status(cfg: Config) -> http.Response needs { std.sys.Fs, std.sys.Process } {
-    if !marked("${cfg.root}/public") { return http.Response.status(404) }
+priv fn public_status(cfg: Config) -> http.Response needs { State, std.sys.Fs, std.sys.Process } {
+    if !marked(cfg.root, "public") { return http.Response.status(404) }
     let rows: Vec<PublicRow> = []
     for name in managed_names(cfg) {
         rows.push(PublicRow { name: name.clone(), state: user_row(cfg, name).state })
@@ -142,7 +142,7 @@ priv fn public_status(cfg: Config) -> http.Response needs { std.sys.Fs, std.sys.
     http.Response.json(200, rows)
 }
 
-priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Response needs { State, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let p = new_page(.Manage, cfg, started)
     let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
     let name = field(query, "name") ?? ""
@@ -156,6 +156,7 @@ priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Resp
         name = field(form, if op == "create" || op == "preview" { "name2" } else { "name" }) ?? ""
         if !name.is_empty() && !project_name(name) { return refuse(400, "Invalid project") }
         let value = field(form, "value") ?? ""
+        if op == "scheduled-backup" { return refuse(400, "Invalid operation") }
         if op == "preview" {
             preview = unit_text(cfg, name, value)
             if preview.is_empty() { return refuse(400, "Invalid template") }
@@ -163,7 +164,7 @@ priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Resp
             let port = parse_count(field(form, "port") ?? "") ?? 0
             try {
                 operate(cfg, name, op, value, port)?
-                if op == "deploy" || op == "rollback" {
+                if op == "deploy" || op == "rollback" || op == "backup" {
                     return http.Response.status(303).with_header("Location", "/manage?name=$name")
                 }
                 return http.Response.status(303).with_header("Location", "/manage?done=1&name=$name")
@@ -171,7 +172,7 @@ priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Resp
                 std.sys.IoError { .. } => {
                     status = 409
                     notice = "Operation failed. Check project files, settings, permissions and installed tools."
-                    if marked("${cfg.root}/alerts") && managed(cfg, name) {
+                    if marked(cfg.root, "alerts") && managed(cfg, name) {
                         notify_failure(cfg, name, "operation-failed") ?? ()
                     }
                 },
@@ -297,7 +298,7 @@ priv fn server(req: http.Request, cfg: Config, started: u64) -> http.Response ne
 }
 
 /// Checks `raw`, which is the configured URL on GET and the form field on POST. Empty checks nothing.
-priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Clock, Loopback } {
+priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { State, std.sys.Fs, std.sys.Clock, Loopback } {
     let p = new_page(.Monitor, cfg, started)
     p.monitor_url = raw.clone()
     if raw.len() == 0 { return page_response(200, p) }
