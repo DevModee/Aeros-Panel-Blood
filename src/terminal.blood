@@ -57,6 +57,7 @@ pub fn terminal_request(cfg: Config, mut s: Session, action: str, key: str, valu
         s.terminal = ""
         let _ = run_tmux(cfg, ["new-session", "-d", "-s", "panel", "-c", cfg.root.clone(), "-x", "100", "-y", "28",
             "env", "HISTFILE=/dev/null", "timeout", "-k", "5", "900", "/bin/sh", "-i"]) ?? return http.Response.status(503)
+        let _ = run_tmux(cfg, ["set-option", "-s", "escape-time", "20"]) ?? ""
         s.terminal = std.enc.hex_32(std.crypto.sha256(token))
         s.attempts = 0
         return http.Response.text(200, token)

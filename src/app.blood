@@ -63,19 +63,26 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { State
         b.add(.Get, "/api/job", 22)?
         b.add(.Post, "/api/terminal", 23)?
         b.add(.Get, "/live.js", 24)?
+        b.add(.Get, "/ws/logs/{name}", 25)?
+        b.add(.Get, "/ws/terminal", 26)?
+        b.add(.Get, "/xterm.js", 27)?
+        b.add(.Get, "/xterm.css", 28)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         let started = std.perf.now_ns()
         let answer = if !local_host(req.header("host")) {
             refuse(403, "This panel only answers on 127.0.0.1 or localhost")
+        } else if (req.route_id() == 25 || req.route_id() == 26) && (req.header("origin") is .None ||
+            !same_origin(req.header("host"), req.header("origin"), req.header("sec-fetch-site"))) {
+            refuse(403, "Invalid socket origin")
         } else if req.method() is .Post && !same_origin(req.header("host"), req.header("origin"), req.header("sec-fetch-site")) {
             refuse(403, "Cross-origin request blocked")
         } else if http.unmatched_response(req) is .Some(_) {
             http.unmatched_response(req) ?? http.Response.status(404)
         } else if req.route_id() == 24 {
             asset(http.Response.text(200, LIVE_JS.clone()), "text/javascript; charset=utf-8")
-        } else if cfg.root.is_empty() && req.route_id() >= 14 {
+        } else if cfg.root.is_empty() && req.route_id() >= 14 && req.route_id() != 25 {
             refuse(403, "Operator mode disabled")
         } else if req.route_id() == 20 {
             public_status(cfg)
@@ -114,6 +121,33 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { State
                     Shared.with_mutex(session, { mut s => close_terminal(cfg, mut s); s.digest = "" })
                     session_response("", 0, false)
                 },
+                27 | 28 => {
+                    if !cfg.terminal { return secured(http.Response.status(404)) }
+                    let script = req.route_id() == 27
+                    let data = std.enc.base64_decode_vec(if script { XTERM_JS } else { XTERM_CSS }, .Standard) ?? return secured(http.Response.status(500))
+                    let kind = if script { "text/javascript; charset=utf-8" } else { "text/css; charset=utf-8" }
+                    asset(http.Response.bytes(200, move data), kind).with_header("Content-Encoding", "gzip")
+                },
+                25 | 26 => {
+                    let seconds = if cfg.root.is_empty() { 900u64 } else {
+                        Shared.with_mutex(session, { mut s => (s.until - started) / 1_000_000_000 })
+                    }
+                    let source = if req.route_id() == 25 {
+                        let name = req.param(0) ?? ""
+                        if !configured(cfg, name) { return secured(http.Response.status(404)) }
+                        log_source(cfg, name)
+                    } else {
+                        let protocols = (req.header("sec-websocket-protocol") ?? "").split(",")
+                        if !cfg.terminal || protocols.len() != 2 || protocols[0] != "aeros" ||
+                            !Shared.with_mutex(session, { mut s => !s.terminal.is_empty() &&
+                                std.crypto.ct_eq(s.terminal, std.enc.hex_32(std.crypto.sha256(protocols[1].trim()))) }) {
+                            return secured(http.Response.status(403))
+                        }
+                        "t:${cfg.root}/runtime/terminal.sock"
+                    }
+                    if source.is_empty() || !(std.os.target() is .Linux) { return secured(http.Response.status(404)) }
+                    http.Response.text(200, source).with_header("X-Stream-TTL", "$seconds")
+                },
                 23 => {
                     if req.header("origin") is .None || req.body_bytes().len() > 8192 { return secured(http.Response.status(403)) }
                     let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
@@ -126,7 +160,7 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { State
                 _ => http.Response.status(404),
             }
         }
-        secured(move answer)
+        secured_with(move answer, cfg.terminal && (req.route_id() == 18 || req.route_id() == 19))
     }
 }
 
@@ -205,13 +239,15 @@ priv fn sign_in(req: http.Request, cfg: Config, session: Shared<Mutex<Session>>,
     session_response(token, 28800, api)
 }
 
-priv fn secured(move r: http.Response) -> http.Response {
+priv fn secured(move r: http.Response) -> http.Response { secured_with(move r, false) }
+
+priv fn secured_with(move r: http.Response, terminal: bool) -> http.Response {
     let cached = r.header("Cache-Control") is .Some(_)
     let out = (move r)
         .with_header("X-Frame-Options", "DENY")
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("Referrer-Policy", "same-origin")
-        .with_header("Content-Security-Policy", CSP)
+        .with_header("Content-Security-Policy", if terminal { CSP.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'") } else { CSP.clone() })
     if cached { out } else { out.with_header("Cache-Control", "no-store") }
 }
 
