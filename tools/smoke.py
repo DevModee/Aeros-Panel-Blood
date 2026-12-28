@@ -267,6 +267,15 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([binary, "init", "--stdin"], input=password.encode(), check=True)
     assert root.stat().st_mode & 0o777 == 0o700
     assert subprocess.run([binary, "init", "--stdin"], input=b"cannot-overwrite").returncode != 0
+    assert (root / "panel.db").stat().st_mode & 0o077 == 0
+    if binary.name != "aeros-linux-386":
+        # Simulate a 0.4 workspace using the private verifier just provisioned.
+        with sqlite3.connect(root / "panel.db") as db:
+            verifier = db.execute("SELECT value FROM state WHERE key='admin'").fetchone()[0]
+        db.close()
+        (root / "admin").write_text(verifier)
+        (root / "units/demo.daily").write_text("off")
+        (root / "panel.db").unlink()
     systemd = Path("/run/systemd/system").exists()
     if systemd:
         run("systemctl", "--user", "show-environment")
@@ -358,6 +367,9 @@ with tempfile.TemporaryDirectory() as tmp:
         with sqlite3.connect(root / "panel.db") as db:
             assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             saved = dict(db.execute("SELECT key,value FROM state"))
+            if (root / "admin").exists():
+                assert saved["units/demo.daily"] == "off"
+                assert (root / "admin").read_text() == saved["admin"]
             assert saved["release"] == "demo:backup:succeeded"
             assert saved["public"] == "on" and saved["admin"].startswith("admin:")
             assert password not in (root / "panel.db").read_bytes().decode(errors="ignore")
