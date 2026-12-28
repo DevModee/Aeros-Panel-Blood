@@ -21,6 +21,7 @@ pub fn operate(cfg: Config, name: str, action: str, value: str, port: u64) needs
     if root.is_empty() || cfg.init is .Demo || cfg.init is .Unknown { fail std.sys.io(.Denied, "mode") }
     let .Some(lock) = std.sys.Fs.try_lock_path("$root/tasks")? else { fail std.sys.io(.WouldBlock, "busy") }
     defer std.sys.Fs.Lock.release(move lock)
+    if job_status(root).ends_with(" / running") { fail std.sys.io(.WouldBlock, "busy") }
     match action {
         "publish" | "unpublish" => return marker("$root/public", action == "publish")?,
         "alerts" | "mute" => return marker("$root/alerts", action == "alerts")?,
@@ -40,7 +41,7 @@ pub fn operate(cfg: Config, name: str, action: str, value: str, port: u64) needs
         "start" | "stop" | "restart" | "enable" | "disable" => control(cfg, name, action)?,
         "backup" => backup(cfg, name)?,
         "daily" | "pause" => marker("$base.daily", action == "daily")?,
-        "deploy" | "rollback" => deploy(cfg, name, action == "rollback", value)?,
+        "deploy" | "rollback" => launch_release(cfg, name, action, value)?,
         "hook" | "unhook" => {
             if action == "hook" && (std.sys.Fs.read_text("$base.key") ?? "").trim().len() < 32 { fail std.sys.io(.Invalid, "key") }
             marker("$base.hook", action == "hook")?
@@ -91,6 +92,5 @@ pub fn signed_push(req: http.Request, cfg: Config) -> http.Response needs { std.
     let path = "${cfg.root}/units/$name.delivery"
     if (std.sys.Fs.read_text(path) ?? "") == push.after { return http.Response.status(409) }
     operate(cfg, name, "deploy", push.after, 0) ?? return http.Response.status(409)
-    std.sys.Fs.write_atomic(path, push.after) ?? return http.Response.status(500)
-    http.Response.status(200)
+    http.Response.status(202)
 }

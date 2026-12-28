@@ -46,6 +46,7 @@ pub fn main() -> u8 {
                 return 1
             }
         }
+        if !cfg.root.is_empty() && std.sys.Env.arg(0) == .Some("release-worker") { return release_worker(cfg) }
         if std.sys.Env.arg(0) is .Some(_) {
             std.sys.Stdio.eprintln("Usage: AEROS_HOME=/absolute/new/path aeros init [--stdin], or aeros to serve")
             return 1
