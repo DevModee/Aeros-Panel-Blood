@@ -7,9 +7,12 @@ pub enum View {
     Projects,
     Monitor,
     Server,
+    Manage,
 }
 
 pub struct Page {
+    pub operator: bool = false
+    pub content: str = ""
     pub view: View
     pub init: InitSystem
     pub os_name: str = ""
@@ -57,7 +60,7 @@ pub fn show_seconds(s: u64) -> str {
 
 pub fn show_micros(us: u64) -> str { "${us / 1000}.${two(us % 1000 / 10)} ms" }
 
-priv const VERSION: str = "v0.2.0"
+priv const VERSION: str = "v0.3.0"
 
 // Lucide icons (ISC), the set the Node.js panel uses.
 priv const ICON_TERMINAL: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M12 19h8M4 17l6-6-6-6\"/></svg>"
@@ -101,6 +104,7 @@ priv fn here(p: Page, auto: bool) -> str {
         .Projects => if p.logs is .Some(l) { log_link(l.service, l.page, auto) } else if auto { "/projects?auto=1" } else { "/projects" },
         .Monitor => "/monitor",
         .Server => "/server",
+        .Manage => "/manage",
     }
 }
 
@@ -123,6 +127,7 @@ pub fn render(p: Page) -> str {
         .Projects => render_projects(mut body, p),
         .Monitor => render_monitor(mut body, p),
         .Server => render_server(mut body, p),
+        .Manage => body.push(p.content),
     }
     // The sidebar shows the build time, so it is written after the page body.
     render_sidebar(mut out, p)
@@ -138,6 +143,7 @@ priv fn view_name(v: View) -> str {
         .Projects => "PROJECTS",
         .Monitor => "MONITOR",
         .Server => "SERVER_INFO",
+        .Manage => "OPERATIONS",
     }
 }
 
@@ -153,6 +159,10 @@ priv fn render_sidebar(mut out: str, p: Page) {
     nav_item(mut out, p.view, .Projects, "/projects", ICON_FOLDER)
     nav_item(mut out, p.view, .Monitor, "/monitor", ICON_ACTIVITY)
     nav_item(mut out, p.view, .Server, "/server", ICON_SERVER)
+    if p.operator {
+        nav_item(mut out, p.view, .Manage, "/manage", ICON_GAUGE)
+        out.push("<li><form method=post action=/logout><button class=go>Sign out</button></form></li>")
+    }
     out.push("</ul></nav><div class=who><dl><dt>RUNTIME</dt><dd>BLOOD 0.0.25</dd><dt>INIT</dt><dd>${upper(p.init.label())}</dd>")
     if p.own_rss is .Some(rss) { out.push("<dt>PANEL_RSS</dt><dd>${show_bytes(rss)}</dd>") }
     out.push("<dt>PAGE_BUILD</dt><dd>${show_micros((std.perf.now_ns() - p.started_ns) / 1000)}</dd></dl>")

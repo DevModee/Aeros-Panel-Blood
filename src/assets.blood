@@ -100,6 +100,20 @@ button.go{padding:8px 16px;border:1px solid var(--accent);background:transparent
 button.go:hover{background:var(--accent);color:#000}
 .fail{margin-bottom:24px;padding:12px;border:1px solid var(--red);color:#ff8080;font-size:12px}
 @media(max-width:1300px) and (min-width:801px){.grid{gap:16px}.card{padding:20px}}
+.manage .card,.manage .grid,.manage details,.manage form,.choices,.manage [role=status]{margin-bottom:18px}
+.manage .grid .card{margin-bottom:0}
+.manage form,.choices,nav ul{flex-wrap:wrap}
+.manage p,.signin p{color:var(--dim);margin:10px 0}
+.manage summary{cursor:pointer;color:var(--text)}
+.manage pre{max-height:300px;overflow:auto;padding:12px;background:#111}
+.manage textarea,.manage select{background:#000;border:1px solid #333;padding:8px;font:inherit;min-width:0}
+.manage textarea{flex:1}
+.manage input{min-width:110px}
+.manage button.go,.choices a{font-size:13px;padding:8px 12px}
+.choices{display:flex;gap:10px}
+.choices a[aria-current]{color:var(--accent);border-bottom:1px solid}
+.signin{display:grid;place-items:center}.signin .card{width:min(100%,390px)}.signin form{flex-direction:column}
+nav form{padding:12px}
 @media(max-width:1100px){.grid,.grid.two{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}}
 @media(max-width:800px){
 body{display:block;height:auto;overflow:auto}

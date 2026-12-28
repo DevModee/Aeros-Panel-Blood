@@ -1,0 +1,72 @@
+namespace aeros
+
+priv fn button(action: str, caption: str) -> str {
+    "<button class=go name=action value=$action>$caption</button>"
+}
+
+priv fn toggle(path: str, actions: (str, str), label: str) -> str needs { std.sys.Fs } {
+    if marked(path) { button(actions.1, "Disable $label") } else { button(actions.0, "Enable $label") }
+}
+
+priv fn form(name: str) -> str {
+    "<form method=post action=/manage><input type=hidden name=name value=\"$name\">"
+}
+
+pub fn management(cfg: Config, selected: str, notice: str, preview: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let root = cfg.root
+    let out = std.text.with_capacity(8000)
+    out.push("<div class=\"page manage\"><header class=head><div><h2>OPERATIONS</h2><p>User services · ${cfg.init.label()} · private workspace</p></div></header>")
+    if !notice.is_empty() { out.push("<p role=status>${esc(notice)}</p>") }
+    let names = managed_names(cfg)
+    let current = selected.clone()
+    if current.is_empty() && !names.is_empty() { current = names[0].clone() }
+    out.push("<div class=choices>")
+    for name in names {
+        let on = if name == current { " aria-current=page" } else { "" }
+        out.push("<a$on href=/manage?name=$name>$name</a>")
+    }
+    out.push("</div>")
+    if names.contains(current) {
+        let n = current.clone()
+        let base = "$root/units/$n"
+        let row = user_row(cfg, n)
+        let ram = if row.memory_bytes is .Some(m) { show_bytes(m) } else { "N/A" }
+        let cpu = if row.cpu_ms is .Some(ms) { show_duration_ms(ms) } else { "N/A" }
+        let f = form(n)
+        out.push("<section class=card><h3>$n <span class=badge>${esc(row.state)}</span> $ram RAM · $cpu CPU</h3>$f")
+        for op in ["start", "stop", "restart", "enable", "disable"] { out.push(button(op, op)) }
+        out.push("</form><details><summary>Recent output</summary><pre>")
+        let (lines, _) = page_of((read_tail("$base.log") ?? "").lines(), 0)
+        for line in lines { out.push("${esc(line)}\n") }
+        out.push("</pre></details></section><div class=\"grid two\">")
+        out.push("<section class=card><h3>Git releases</h3><p>Clean checkout · origin/main · restart on change</p>$f")
+        out.push(button("deploy", "Deploy"))
+        out.push(button("rollback", "Roll back"))
+        out.push(toggle("$base.hook", ("hook", "unhook"), "push hook"))
+        out.push("</form><p>Hook requires units/$n.key</p></section>")
+        out.push("<section class=card><h3>Backups</h3><p>App directory · daily jobs need cron</p>$f")
+        out.push(button("backup", "Archive now"))
+        out.push(toggle("$base.daily", ("daily", "pause"), "daily backup"))
+        out.push("</form><details><summary>Archives</summary>")
+        for entry in std.sys.Fs.list("$root/archives") ?? [] {
+            if entry.name.starts_with("$n-") && entry.name.ends_with(".tar.gz") {
+                out.push("<p>${esc(entry.name)}</p>")
+            }
+        }
+        out.push("</details></section>")
+        out.push("<section class=card><h3>Environment</h3><p>Replace all variables, then restart. PORT, NODE_ENV and APP_* only. Saved values stay hidden.</p>$f<textarea name=value rows=3 maxlength=3000 placeholder='PORT=3000'></textarea>${button("env", "Replace")}</form></section>")
+        out.push("<section class=card><h3>Caddy</h3><p>Requires a local Caddyfile importing domains/*.caddy</p>$f<input name=value placeholder=app.example.org required><input type=number name=port placeholder=Port min=1 max=65535 required>${button("domain", "Apply")}</form>")
+        if std.sys.Fs.exists("$root/domains/$n.caddy") ?? false {
+            out.push("$f${button("unlink", "Remove domain")}</form>")
+        }
+        out.push("</section></div><details><summary>Remove service</summary><p>Stops and unregisters this service. Keeps app files, configuration and archives.</p>$f<input name=value required placeholder='Type $n'>${button("remove", "Remove")}</form></details>")
+    }
+    out.push("<section class=card><h3>Register a project</h3><p>Place your app in apps/&lt;name&gt; first. New services start stopped.</p>${form("")}<input required name=name2 maxlength=48 placeholder=Project><select name=value><option value=python>Python · server.py</option><option value=node>Node · server.js</option><option value=native>Native · server</option></select>${button("preview", "Preview")}${button("create", "Register")}</form>")
+    if !preview.is_empty() { out.push("<pre>${esc(preview)}</pre>") }
+    out.push("</section><section class=card><h3>Settings</h3><p>Public status exposes only managed service names and states on loopback. Alerts use alert.curl.</p>${form("")}")
+    out.push(toggle("$root/public", ("publish", "unpublish"), "public status"))
+    out.push(toggle("$root/alerts", ("alerts", "mute"), "failure alerts"))
+    out.push(button("test-alert", "Test alert"))
+    out.push("</form>${form("")}<input name=value placeholder='Default monitor URL (loopback)' value=\"${esc(std.sys.Fs.read_text("$root/monitor") ?? cfg.monitor_url)}\">${button("monitor", "Save monitor")}</form></section></div>")
+    out
+}
