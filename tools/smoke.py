@@ -54,8 +54,13 @@ def check_browser():
         page = browser.new_page(base_url="http://127.0.0.1:17083")
         page.set_default_timeout(8000)
         errors = []
+        def http_status(response):
+            if response.status >= 400:
+                errors.append((response.status, urllib.parse.urlsplit(response.url).path))
+
+        page.on("response", http_status)
         page.on("pageerror", lambda _: errors.append("script"))
-        page.on("console", lambda msg: errors.append("console") if msg.type == "error" else None)
+        page.on("console", lambda msg: errors.append(("console", urllib.parse.urlsplit(msg.location["url"]).path, msg.text[:90] if msg.text.startswith("Failed to load resource") else "script")) if msg.type == "error" else None)
         page.goto("/")
         page.locator("[name=username]").fill("admin")
         page.locator("[name=password]").fill(password)
