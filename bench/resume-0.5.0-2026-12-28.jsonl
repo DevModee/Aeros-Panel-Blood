@@ -1,0 +1,3 @@
+{"cycle": 1, "active_rss_kib": 2904, "active_anon_kib": 412, "idle_s": 10, "idle_rss_kib": 2904, "idle_pss_kib": 2892, "idle_anon_kib": 412, "resume_ms": 1.455, "resumed_rss_kib": 2904}
+{"cycle": 2, "active_rss_kib": 2904, "active_anon_kib": 412, "idle_s": 10, "idle_rss_kib": 2904, "idle_pss_kib": 2892, "idle_anon_kib": 412, "resume_ms": 2.111, "resumed_rss_kib": 2904}
+{"cycle": 3, "active_rss_kib": 2904, "active_anon_kib": 412, "idle_s": 10, "idle_rss_kib": 2904, "idle_pss_kib": 2892, "idle_anon_kib": 412, "resume_ms": 1.878, "resumed_rss_kib": 2904}
