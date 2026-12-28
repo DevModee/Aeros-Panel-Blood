@@ -31,6 +31,10 @@ pub fn main() -> u8 {
                 return 1
             }
         }
+        if std.sys.Env.var("AEROS_DAILY") == .Some("1") {
+            if cfg.root.is_empty() { return 1 }
+            return daily_backups(cfg)
+        }
         let port = cfg.port
         let mode = cfg.init.label()
         let first_cpu = CpuMemory { ticks: read_cpu_ticks() }
@@ -41,7 +45,7 @@ pub fn main() -> u8 {
                 let signals = std.sys.Signals.open([.Int, .Term])?
                 defer signals.close() ?? ()
                 std.sys.Stdio.eprintln("AerosPanel Blood ($mode) on http://127.0.0.1:$port")
-                let options = http.ServeOptions { max_conns: 64, config: http.Config { max_body: 4096 } }
+                let options = http.ServeOptions { max_conns: 64, config: http.Config { max_body: 65536 } }
                 http.serve_on_signals(listener, signals, options, { _ => .Continue })?
             }
             0
