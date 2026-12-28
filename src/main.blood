@@ -20,7 +20,7 @@ fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Loopback.Live, StatvfsSys, Disk.Live } {
+    provide { std.sys.Host, StoreSys, State.Live, Loopback.Live, StatvfsSys, Disk.Live } {
         let cfg = load_config()
         if std.sys.Env.var("AEROS_HOME") is .Some(root) {
             let status = std.sys.Fs.read_text("/proc/self/status") ?? ""
@@ -40,14 +40,18 @@ pub fn main() -> u8 {
             }
             cfg.root = root.clone()
             cfg.terminal = std.sys.Env.var("AEROS_TERMINAL") == .Some("1")
-            cfg.verifier = (std.sys.Fs.read_text("$root/admin") ?? "").trim().clone()
+            migrate(root) ?? {
+                std.sys.Stdio.eprintln("Cannot open or upgrade the private panel database")
+                return 1
+            }
+            cfg.verifier = (State.read(root, "admin") ?? "").trim().clone()
             if cfg.init is .Demo || cfg.init is .Unknown || !valid_verifier(cfg.verifier) ||
                 (cfg.init is .OpenRc && (std.sys.Env.var("XDG_CONFIG_HOME") != .Some("$root/config") || std.sys.Env.var("XDG_RUNTIME_DIR") != .Some("$root/runtime"))) {
                 std.sys.Stdio.eprintln("Invalid operator configuration. Check Linux init, private AEROS_HOME, admin verifier and XDG paths.")
                 return 1
             }
         }
-        if !cfg.root.is_empty() && std.sys.Env.arg(0) == .Some("release-worker") { return release_worker(cfg) }
+        if !cfg.root.is_empty() && std.sys.Env.arg(0) == .Some("job-worker") { return job_worker(cfg) }
         if std.sys.Env.arg(0) is .Some(_) {
             std.sys.Stdio.eprintln("Usage: AEROS_HOME=/absolute/new/path aeros init [--stdin], or aeros to serve")
             return 1

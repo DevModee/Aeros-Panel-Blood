@@ -18,7 +18,7 @@ priv fn new_password(pipe: bool) -> str needs { std.sys.Stdio, std.sys.Tty } fai
     std.text.from_utf8_lossy(first)
 }
 
-pub fn provision(root: str, password: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+pub fn provision(root: str, password: str) needs { std.sys.Fs, State, StoreSys, std.sys.Random } fails { std.sys.IoError } {
     if !home_path(root) || password.len() < 12 || password.len() > 512 || password.contains("\n") || password.contains("\r") {
         fail std.sys.io(.Invalid, "input")
     }
@@ -30,10 +30,11 @@ pub fn provision(root: str, password: str) needs { std.sys.Fs, std.sys.Random } 
                 "config/rc/runlevels", "config/rc/runlevels/default", "domains", "runtime", "fallback"] {
         std.sys.Fs.create_dir_mode("$root/$dir", 448u32)?
     }
-    std.sys.Fs.write_atomic("$root/admin", "admin:$salt:${std.enc.hex_str(key.view_of())}\n")?
+    migrate(root)?
+    State.write(root, "admin", "admin:$salt:${std.enc.hex_str(key.view_of())}\n")?
 }
 
-pub fn init_home(root: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty } {
+pub fn init_home(root: str) -> u8 needs { std.sys.Env, std.sys.Fs, State, StoreSys, std.sys.Random, std.sys.Stdio, std.sys.Tty } {
     let mode = std.sys.Env.arg(1) ?? ""
     if !home_path(root) || (std.sys.Fs.exists(root) ?? true) || (!mode.is_empty() && mode != "--stdin") || std.sys.Env.arg(2) is .Some(_) {
         std.sys.Stdio.eprintln("Choose a new absolute AEROS_HOME and run init or init --stdin.")
