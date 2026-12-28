@@ -17,7 +17,7 @@ A rewrite of [AerosPanel](https://github.com/DevModee/Aeros-Panel) in [Blood](ht
 
 The [panel source and unit tests](src/) are Blood. GitHub Linguist does not yet recognize `.blood` files, so its language chart counts the Python test and benchmark scripts and the JavaScript benchmark control.
 
-Version 0.4.0 manages user services, deploys Git revisions in the background, rolls back builds, creates backups and configures Caddy. Projects can follow live logs. The default is read-only. **[Set up operator mode](docs/operations.md)** to enable authentication and writes.
+Version 0.4.1 manages user services, deploys Git revisions in the background, rolls back builds, creates backups and configures Caddy. Projects can follow live logs. The default is read-only. **[Set up operator mode](docs/operations.md)** to enable authentication and writes.
 
 This is an experiment. It uses private files instead of SQLite and supports one active admin session. Git releases run in a separate worker. The optional web terminal requires explicit enablement, a second password check and tmux. It does not import a production database. The two panels differ in scope and dependencies.
 
@@ -26,31 +26,31 @@ This is an experiment. It uses private files instead of SQLite and supports one 
 As a non-root user with curl, sha256sum and standard Unix tools, run:
 
 ```sh
-curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/DevModee/Aeros-Panel-Blood/v0.4.0/install.sh | sh
+curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/DevModee/Aeros-Panel-Blood/v0.4.1/install.sh | sh
 ```
 
 [Inspect the installer](install.sh) before running it. It verifies a pinned SHA-256, installs to `~/.local/bin/aeros` and refuses to replace an existing file. Run `"$HOME/.local/bin/aeros"` for local read-only mode. For an admin account follow [operator setup](docs/operations.md). No Python is needed to install the binary or initialize the account.
 
-[Download Linux and Windows x64 builds and SHA256SUMS](https://github.com/DevModee/Aeros-Panel-Blood/releases/tag/v0.4.0). Windows is a read-only demo. Verify both files with `sha256sum -c SHA256SUMS` or use `Get-FileHash -Algorithm SHA256 .\aeros.exe` on Windows.
+[Download Linux and Windows x64 builds and SHA256SUMS](https://github.com/DevModee/Aeros-Panel-Blood/releases/tag/v0.4.1). Windows is a read-only demo. Verify both files with `sha256sum -c SHA256SUMS` or use `Get-FileHash -Algorithm SHA256 .\aeros.exe` on Windows.
 
-## Measurements for 0.4.0
+## Measurements for 0.4.1
 
-On the same Celeron J3160 with Alpine 3.25.0 on December 27, 2026 (Argentina), the Linux executable was **921,800 bytes**. The median time to the first 200 was **5.5 ms** over 20 starts. RSS was **944 KiB idle**, 948 KiB after login and 996 KiB after 1,000 sequential authenticated sensor requests. [Raw sequential run](bench/operator-0.4.0-2026-12-27.jsonl).
+On the same Celeron J3160 with Alpine 3.25.0 on December 27, 2026 (Argentina), the Linux executable was **921,864 bytes**. The median time to the first 200 was **5.8 ms** over 20 starts. RSS was **944 KiB idle**, 948 KiB after login and 996 KiB after 1,000 sequential authenticated sensor requests. [Raw sequential run](bench/operator-0.4.1-2026-12-27.jsonl).
 
 | Concurrent clients | Requests | Errors | Successful req/s | p95 | Peak sampled sensor RSS |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 2,000 | 0 | 692.1 | 1.74 ms | 992 KiB |
-| 8 | 2,000 | 0 | 1,693.9 | 5.18 ms | 1,008 KiB |
-| 32 | 2,000 | 0 | 1,574.0 | 23.68 ms | 1,032 KiB |
-| 64 | 2,000 | 0 | 1,624.1 | 43.62 ms | 1,068 KiB |
+| 1 | 2,000 | 0 | 688.5 | 1.77 ms | 992 KiB |
+| 8 | 2,000 | 0 | 1,687.9 | 5.21 ms | 1,004 KiB |
+| 32 | 2,000 | 0 | 1,536.9 | 23.03 ms | 1,040 KiB |
+| 64 | 2,000 | 0 | 1,625.7 | 39.65 ms | 1,076 KiB |
 
-The highest process RSS high-water mark was **17,232 KiB (16.83 MiB)** during scrypt login. The sensor column samples the panel's `smaps_rollup` about every 10 ms after authentication and may miss short spikes. Each level uses a fresh process, one login and a shared cookie. Each client requests `/api/sensors` over a fresh loopback connection, then waits for the response. The Python client shares the machine. Builds, terminal sessions and backup processes are outside this workload. [Raw stress results](bench/stress-2026-12-27.jsonl).
+The highest process RSS high-water mark was **17,232 KiB (16.83 MiB)** during scrypt login. The sensor column samples the panel's `smaps_rollup` about every 10 ms after authentication and may miss short spikes. Each level uses a fresh process, one login and a shared cookie. Each client requests `/api/sensors` over a fresh loopback connection, then waits for the response. The Python client shares the machine. Builds, terminal sessions and backup processes are outside this workload. [Raw stress results](bench/stress-0.4.1-2026-12-27.jsonl).
 
 Run the stress test as a regular Linux user. It creates a temporary operator workspace and uses four consecutive ports. For the sequential run, use the operator environment and password described below.
 
 ```sh
 python3 bench/stress.py ./dist/aeros-linux-x64 --port 17130
-AEROS_SERVICES=samba,crond AEROS_PORT=17134 BENCH_LOGIN="admin:$PW" python3 bench/bench.py blood-0.4.0 17134 /api/health /api/sensors 20 -- ./dist/aeros-linux-x64
+AEROS_SERVICES=samba,crond AEROS_PORT=17134 BENCH_LOGIN="admin:$PW" python3 bench/bench.py blood-0.4.1 17134 /api/health /api/sensors 20 -- ./dist/aeros-linux-x64
 ```
 
 ## Earlier comparison with the Node.js panel (0.3.0)
@@ -183,7 +183,7 @@ This is the setup the published numbers were built with:
 ## Limits
 
 - Blood is a pre-alpha. Its Windows support is experimental and its formatter does not exist yet.
-- OpenRC ran on real hardware with a disposable Python service. Systemd parsing and unit templates have tests, but the user manager was not exercised on a real systemd host. See [the smoke test](tools/smoke.py).
+- Tested on Alpine OpenRC hardware and a GitHub-hosted Ubuntu 24.04.5 runner running systemd 255 with a real user bus. [Integration test](tools/smoke.py) and [Ubuntu verification workflow](.github/workflows/ubuntu.yml). No system services are modified by the panel.
 - OpenRC has no memory accounting, so memory is the RSS of the service's process tree. Services without a pidfile show `N/A`.
 - The HTTP handler processes requests serially. Connections queue at the 64-connection limit. Tasks other than Git releases, including backups, can still block the UI. The dashboard shows one battery and one temperature.
 
