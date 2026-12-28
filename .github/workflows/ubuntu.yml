@@ -45,5 +45,7 @@ jobs:
           fi
           systemctl --user show-environment >/dev/null
           command -v tmux
-          python3 tools/smoke.py ./aeros-linux-x64
+          python3 -m venv "$RUNNER_TEMP/ui"
+          "$RUNNER_TEMP/ui/bin/pip" install --quiet playwright==1.55.0
+          AEROS_BROWSER_TEST=1 "$RUNNER_TEMP/ui/bin/python" tools/smoke.py ./aeros-linux-x64
           test "$(systemctl --user show ab-demo.service -p LoadState --value)" = not-found

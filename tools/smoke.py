@@ -46,6 +46,50 @@ def action(op, value="", code=303, name="demo"):
     return request("/manage", dict(action=op, name=name, name2=name, value=value), code)[0]
 
 
+def check_browser():
+    from playwright.sync_api import sync_playwright, expect
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome")
+        page = browser.new_page(base_url="http://127.0.0.1:17083")
+        page.set_default_timeout(8000)
+        errors = []
+        page.on("pageerror", lambda _: errors.append("script"))
+        page.on("console", lambda msg: errors.append("console") if msg.type == "error" else None)
+        page.goto("/")
+        page.locator("[name=username]").fill("admin")
+        page.locator("[name=password]").fill(password)
+        page.locator("button").click()
+        expect(page.locator("h2")).to_contain_text("DASHBOARD")
+        page.goto("/projects?service=ab-demo")
+        page.locator("#follow").click()
+        with (root / "units/demo.log").open("a") as log:
+            log.write("live <b>output</b>\n")
+        expect(page.locator(".out pre")).to_contain_text("live <b>output</b>")
+        assert not page.locator(".out pre b").count()
+        page.locator("#follow").click()
+        expect(page.locator("#follow")).to_have_text("LIVE")
+        page.goto("/manage")
+        page.locator("#shell summary").click()
+        page.locator("#unlock input").fill(password)
+        page.locator("#unlock button").click()
+        line = page.locator("#console input")
+        line.fill("n=42")
+        line.press("Enter")
+        expect(line).to_have_value("")
+        expect(page.locator("#console pre")).to_contain_text("n=42")
+        line.fill('echo "result=$n"')
+        line.press("Enter")
+        expect(page.locator("#console pre")).to_contain_text("result=42")
+        page.locator("#disconnect").click()
+        expect(page.locator("#unlock")).to_be_visible()
+        page.get_by_role("button", name="Sign out").click()
+        expect(page.locator("[name=password]")).to_be_visible()
+        browser.close()
+        assert not errors, errors
+        print("Chrome login, live logs, shell state and logout passed")
+
+
 def check_terminal():
     headers = {"Origin": "http://127.0.0.1:17083", "X-Aeros-Terminal": "open"}
     path = "/api/terminal"
@@ -217,14 +261,12 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "demo/server.py" in saved.getnames()
         action("pause")
         build = root / "units/demo.build"
-        build.write_text('#!/bin/sh\ntest -f "$1/server.py" && touch "$1/../built"\n')
-        build.chmod(0o700)
         commit("second")
         build.write_text('#!/bin/sh\nexit 1\n')
+        build.chmod(0o700)
         action("deploy")
         wait_job("failed")
         expect_version("first")
-        build.write_text('#!/bin/sh\ntest -f "$1/server.py" && touch "$1/../built"\n')
         build.write_text('#!/bin/sh\nsleep 2\ntouch "$1/../built"\n')
         started = time.monotonic()
         action("deploy")
@@ -261,6 +303,11 @@ with tempfile.TemporaryDirectory() as tmp:
         action("force")
         assert json.loads((root / "fallback/override.json").read_text())["forced"]
         action("auto")
+        if os.getenv("AEROS_BROWSER_TEST") == "1":
+            check_browser()
+            request("/api/sensors", code=401)
+            _, response = request("/login", dict(username="admin", password=password), 303)
+            cookie = response.getheader("Set-Cookie").split(";")[0]
         action("stop")
         action("remove", "demo")
         assert app.exists()
