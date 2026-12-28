@@ -19,6 +19,7 @@ pub fn management(cfg: Config, selected: str, notice: str, preview: str) -> str 
     if !notice.is_empty() { out.push("<p role=status>${esc(notice)}</p>") }
     let status = job_status(root)
     if !status.is_empty() { out.push("<p role=status id=job>${esc(status)}</p>") }
+    if cfg.terminal { out.push(TERMINAL_HTML) }
     let names = managed_names(cfg)
     let current = selected.clone()
     if current.is_empty() && !names.is_empty() { current = names[0].clone() }

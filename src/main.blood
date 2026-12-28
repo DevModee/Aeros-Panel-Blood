@@ -39,6 +39,7 @@ pub fn main() -> u8 {
                 return 1
             }
             cfg.root = root.clone()
+            cfg.terminal = std.sys.Env.var("AEROS_TERMINAL") == .Some("1")
             cfg.verifier = (std.sys.Fs.read_text("$root/admin") ?? "").trim().clone()
             if cfg.init is .Demo || cfg.init is .Unknown || !valid_verifier(cfg.verifier) ||
                 (cfg.init is .OpenRc && (std.sys.Env.var("XDG_CONFIG_HOME") != .Some("$root/config") || std.sys.Env.var("XDG_RUNTIME_DIR") != .Some("$root/runtime"))) {

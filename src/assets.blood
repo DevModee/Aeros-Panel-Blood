@@ -115,6 +115,11 @@ button.go:hover{background:var(--accent);color:#000}
 .signin{display:grid;place-items:center}.signin .card{width:min(100%,390px)}.signin form{flex-direction:column}
 nav form{padding:12px}
 @media(max-width:1100px){.grid,.grid.two{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}}
+[hidden]{display:none!important}
+#shell{border:1px solid var(--gray);padding:16px}
+#shell pre{font:13px/1.45 monospace;padding:12px;max-height:45vh;overflow:auto;background:#050505;white-space:pre;color:var(--text)}
+#shell input{flex:1;min-width:0}
+#job,#shell summary,#follow[aria-pressed=true]{color:var(--accent)}
 @media(max-width:800px){
 body{display:block;height:auto;overflow:auto}
 aside{width:auto;border:0}

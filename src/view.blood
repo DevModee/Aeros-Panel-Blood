@@ -1,4 +1,4 @@
-/// The pages, rendered on the server with the look of the Node.js panel. No script is sent.
+/// Server-rendered pages. Projects and Operations load the live controls.
 namespace aeros
 
 @derive(Copy, Eq)
@@ -60,7 +60,7 @@ pub fn show_seconds(s: u64) -> str {
 
 pub fn show_micros(us: u64) -> str { "${us / 1000}.${two(us % 1000 / 10)} ms" }
 
-priv const VERSION: str = "v0.3.0"
+priv const VERSION: str = "v0.4.0"
 
 // Lucide icons (ISC), the set the Node.js panel uses.
 priv const ICON_TERMINAL: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M12 19h8M4 17l6-6-6-6\"/></svg>"
@@ -133,6 +133,7 @@ pub fn render(p: Page) -> str {
     render_sidebar(mut out, p)
     out.push("<main>")
     out.push(body)
+    if p.view is .Manage || p.view is .Projects { out.push("<script defer src=/live.js></script>") }
     out.push("</main></body></html>")
     out
 }
@@ -266,13 +267,16 @@ priv fn render_projects(mut out: str, p: Page) {
 
 priv fn render_terminal(mut out: str, p: Page, l: LogPage) {
     out.push("<section class=term><header><strong>${esc(l.service)} // TERMINAL</strong><span class=tools>")
+    if l.page == 0 && !p.auto_refresh {
+        out.push("<button hidden type=button id=follow class=icon data-service=\"${esc(l.service)}\" aria-pressed=false>LIVE</button>")
+    }
     if l.older { out.push("<a class=icon href=\"${log_link(l.service, l.page + 1, false)}\">OLDER</a>") }
     if l.page > 0 { out.push("<a class=icon href=\"${log_link(l.service, l.page - 1, false)}\">NEWER</a>") }
     out.push("</span>")
     render_tools(mut out, p)
     out.push("</header><div class=unit><div>UNIT: <span>${esc(l.service)}</span></div>")
     if l.source.len() > 0 { out.push("<div>SOURCE: <span>${esc(l.source)}</span></div>") }
-    out.push("<div>LINES: <span>${l.lines.len()}</span></div><div>PAGE: <span>${l.page + 1}</span></div></div>")
+    out.push("<div>LINES: <span id=lines>${l.lines.len()}</span></div><div>PAGE: <span>${l.page + 1}</span></div></div>")
     out.push("<div class=out tabindex=0 role=region aria-label=\"Log lines\"><pre>")
     if l.error is .Some(e) {
         out.push("<span class=faint>${esc(e)}.</span>")
