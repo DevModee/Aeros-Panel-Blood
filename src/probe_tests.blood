@@ -1,0 +1,19 @@
+namespace aeros
+
+test "a reply is split into status and body" {
+    assert parse_reply("HTTP/1.1 503 Busy\r\nA: b\r\n\r\nhello") == .Some((503, "hello"))
+    assert parse_reply("HTTP/1.0 200 OK\r\n\r\n") == .Some((200, ""))
+}
+
+test "what is not HTTP is not a reply" {
+    for text in ["", "HTTP/1.1", "SSH-2.0-OpenSSH_9.9\r\n\r\n", "HTTP/1.1 abc OK\r\n\r\n", "HTTP/1.1 999 X\r\n\r\n", "HTTP/1.1 200 OK\r\n"] {
+        assert parse_reply(text) is .None
+    }
+}
+
+test "the length ends a reply when the server keeps the connection open" {
+    assert !reply_complete("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n")
+    assert !reply_complete("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhell")
+    assert reply_complete("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello")
+    assert !reply_complete("HTTP/1.1 200 OK\r\n\r\nhello")
+}
