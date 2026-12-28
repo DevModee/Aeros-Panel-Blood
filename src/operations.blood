@@ -25,6 +25,7 @@ pub fn operate(cfg: Config, name: str, action: str, value: str, port: u64) needs
         "publish" | "unpublish" => return marker("$root/public", action == "publish")?,
         "alerts" | "mute" => return marker("$root/alerts", action == "alerts")?,
         "test-alert" => return notify_failure(cfg, "panel", "test")?,
+        "snapshot" => return execute("$root/units/snapshot", ["$root/fallback"])?,
         "force" | "auto" => return override_backup(root, action == "force")?,
         "monitor" => {
             if !value.is_empty() && (try loopback_target(value, cfg.port.to_u64())).ok() is .None { fail std.sys.io(.Invalid, "monitor") }

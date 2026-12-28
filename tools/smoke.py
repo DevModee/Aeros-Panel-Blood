@@ -174,9 +174,17 @@ with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(archives[0]) as saved:
             assert "demo/server.py" in saved.getnames()
         action("pause")
+        build = root / "units/demo.build"
+        build.write_text('#!/bin/sh\ntest -f "$1/server.py" && touch "$1/../built"\n')
+        build.chmod(0o700)
         commit("second")
+        build.write_text('#!/bin/sh\nexit 1\n')
+        action("deploy", code=409)
+        expect_version("first")
+        build.write_text('#!/bin/sh\ntest -f "$1/server.py" && touch "$1/../built"\n')
         action("deploy")
         expect_version("second")
+        assert (app.parent / "built").exists()
         action("rollback")
         expect_version("first")
         key = secrets.token_hex(32)
@@ -191,7 +199,12 @@ with tempfile.TemporaryDirectory() as tmp:
         action("monitor", "http://127.0.0.1:17084/")
         view = request("/monitor")[0]
         assert "HEALTHY" in view and "Recent checks" in view
-        assert "ab-demo" in request("/projects")[0]
+        assert "GET /" in request("/projects")[0]
+        snapshot = root / "units/snapshot"
+        snapshot.write_text('#!/bin/sh\necho "[]" > "$1/catalog.json"\n')
+        snapshot.chmod(0o700)
+        action("snapshot")
+        assert (root / "fallback/catalog.json").exists()
         assert "GET /" in request("/api/services/ab-demo/logs")[0]
         action("force")
         assert json.loads((root / "fallback/override.json").read_text())["forced"]

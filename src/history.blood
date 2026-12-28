@@ -29,7 +29,11 @@ pub fn monitor_details(root: str, h: Health) -> str needs { std.sys.Fs, std.sys.
             out.push("<p>Catalog · ${show_bytes(info.len)} · ${show_seconds(age)} old</p>")
         } else { out.push("<p>No catalog snapshot</p>") }
         let (op, label) = if setting.forced { ("auto", "Return to automatic mode") } else { ("force", "Force fallback") }
-        out.push("<form method=post action=/manage><button class=go name=action value=$op>$label</button></form>")
+        out.push("<form method=post action=/manage><button class=go name=action value=$op>$label</button>")
+        if std.sys.Fs.exists("$root/units/snapshot") ?? false {
+            out.push("<button class=go name=action value=snapshot>Refresh snapshot</button>")
+        }
+        out.push("</form>")
     }
     out.push("</section>")
     out

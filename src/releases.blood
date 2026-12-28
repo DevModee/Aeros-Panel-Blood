@@ -20,12 +20,18 @@ pub fn deploy(cfg: Config, name: str, rollback: bool, expected: str) needs { std
     }
     if !expected.is_empty() && target != expected { fail std.sys.io(.Invalid, "stale delivery") }
     if !commit_id(current) || !commit_id(target) || target == current { fail std.sys.io(.Invalid, "revision") }
-    std.sys.Fs.write_atomic(last, current)?
+    let build = "${cfg.root}/units/$name.build"
+    let rebuild = std.sys.Fs.exists(build)?
+    let previous = std.sys.Fs.read_text(last) ?? ""
     execute("git", ["-C", app.clone(), "checkout", "--quiet", "--detach", target.clone()])?
     errdefer {
         execute("git", ["-C", app.clone(), "checkout", "--quiet", "--detach", current.clone()]) ?? ()
+        if rebuild { execute(build, [app.clone()]) ?? () }
+        std.sys.Fs.write_atomic(last, previous) ?? ()
         control(cfg, name, "restart") ?? ()
     }
+    if rebuild { execute(build, [app.clone()])? }
+    std.sys.Fs.write_atomic(last, current)?
     control(cfg, name, "restart")?
 }
 
