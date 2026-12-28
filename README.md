@@ -8,57 +8,74 @@
 # AerosPanel Blood
 
 A slice of [AerosPanel](https://github.com/DevModee/Aeros-Panel) rewritten in [Blood](https://github.com/anomalyco/blood).
-One static binary, 2.4 MB on disk, 2.1 MB of memory at idle.
+**0.8 MB of memory** at idle, where the Node.js panel takes 89 MB on the same machine.
 
 ![Dashboard with live data from an Alpine server](docs/dashboard.png)
 
 </div>
 
-This is an experiment, not a replacement. AerosPanel in Node.js deploys apps, takes backups and has a login. This slice reads a server and shows it: services, sensors, logs and one health check. It exists to measure what that part costs in a language without a garbage collector.
+This is an experiment, not a replacement. AerosPanel in Node.js deploys apps, takes backups and has a login. This slice reads a server and shows it: services, sensors, logs, the machine itself and one health check. It exists to measure what that part costs in a language without a garbage collector.
 
-## Measured
+## Compared with the Node.js panel
 
 Same machine, same script, one server at a time: Intel Celeron J3160 at 1.60 GHz, 8 GB of RAM, Alpine 3.25.0 (Linux 7.3.8, OpenRC), Node.js v26.15.0, Blood 0.0.25. Taken on 2026-12-27.
 
-| | AerosPanel Blood | AerosPanel (Node.js) | Bare `node:http` server |
+| | AerosPanel Blood | AerosPanel (Node.js) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start to first HTTP 200, median | **4.4 ms** | 1240 ms | 356 ms |
-| Idle memory, RSS | **2.1 MB** | 88.9 MB | 69.4 MB |
-| Idle memory, PSS | **2.1 MB** | 51.3 MB | 36.5 MB |
-| RSS after 500 requests | **2.1 MB** | 89.5 MB | 73.8 MB |
-| Idle CPU over 10 s | 0% | 0% | 0% |
-| On disk | **2.4 MB** | 61.3 MB of `node` + 31.8 MB of app | 61.3 MB of `node` |
+| Idle memory, RSS | **0.81 MB** | 89.0 MB | 110x less |
+| Idle memory of its own (anonymous) | **0.11 MB** | 32.6 MB | 288x less |
+| RSS after 1000 requests | **0.86 MB** | 94.2 MB | 110x less |
+| Start to first HTTP 200, median | **4.4 ms** | 1335 ms | 303x faster |
+| Read the sensors, median | **1.35 ms** | 4.67 ms | 3.5x faster |
+| Read the sensors, CPU time | **0.76 ms** | 4.05 ms | 5.3x less |
+| Threads | **1** | 11 | |
+| On disk | **0.73 MB** | 93.0 MB (`node` 61.3, app 31.8) | 128x less |
+| First page load, uncompressed | **13.6 KB**, no JavaScript | 338 KB | 25x less |
+| Idle CPU over 10 s | 0% | 0% | same |
 
 Read it with these in mind:
 
-- **The two panels do not do the same work.** The Node.js one loads Express, SQLite, WebSockets, accounts and deployments. The third column is there for that reason: a Node.js server that does nothing already takes 69.4 MB.
-- **RSS counts the pages of the `node` binary.** Those pages are shared between Node.js processes. PSS splits them, and another Node.js process was running on this machine, so its PSS would be higher alone.
-- **Memory is higher once pages have been served.** After the dashboard, projects and monitor views, Blood was at 2.4 MB of RSS, 0.2 MB of it private. The production Node.js panel on the same server, up for days, was at 80.7 MB, 24.4 MB of it private.
-- **The 27.1 MB in the AerosPanel README is another metric on another machine**: cgroup memory on a Celeron N3060 with Debian 13. This server has no cgroup accounting, so the two numbers cannot be compared.
+- **The two panels do not do the same work.** The Node.js one has accounts, SQLite, WebSockets, deployments and backups. This one has none of that.
+- **Much of the difference is the runtime.** A bare `node:http` server that answers one fixed line takes 69.6 MB of RSS, starts in 361 ms and has 7 threads on this machine.
+- **The sensor request is close, not equal.** The Node.js route also checks the session, and caches its reading for one second. This panel reads everything each time and has no session to check.
+- **RSS counts the pages of the `node` binary**, which Node.js processes share. The anonymous row leaves them out.
+- **The 27.1 MB in the AerosPanel README is another metric on another machine**: cgroup memory on a Celeron N3060 with Debian 13. This server has no cgroup accounting, so do not compare it with this table.
 - Files were already in the page cache. A start right after boot is slower for both.
 
+### From 2.1 MB to 0.8 MB
+
+The first version was already small, but almost all of its memory was its own binary.
+
+| | 0.1.0 | 0.2.0 |
+| :--- | ---: | ---: |
+| Binary | 2.36 MB | **0.73 MB** |
+| Idle RSS | 2.11 MB | **0.81 MB** |
+| Read the sensors, median | 3.12 ms | **1.35 ms** |
+| Read the sensors, CPU time | 2.55 ms | **0.76 ms** |
+
+1. **A small loopback client.** The app monitor used the full HTTP client, which brings TLS, X.509, AES and DNS to talk in plain text to `127.0.0.1`. [`src/probe.blood`](src/probe.blood) does that one request.
+2. **`statvfs` in place of `df`.** Every sensor read started a process to learn the size of a disk. Now it is one call.
+3. **`--opt z --lto full`.** Smaller code means fewer pages in memory.
+
+The 0.2.0 version also does more: it added the SERVER_INFO view.
+
 <details>
-<summary>Raw results and commands</summary>
+<summary>Commands</summary>
 
-```json
-{"name": "blood-slice-final", "runs": 20, "start_ms_median": 4.4, "start_ms_min": 3.6, "start_ms_max": 7.3, "idle_rss_kb": 2156, "idle_pss_kb": 2144, "idle_cpu_percent": 0.0, "rss_kb_after_500_requests": 2156, "pss_kb_after_500_requests": 2144}
-{"name": "aerospanel-node", "runs": 10, "start_ms_median": 1240.5, "start_ms_min": 1179.4, "start_ms_max": 2257.2, "idle_rss_kb": 91052, "idle_pss_kb": 52495, "idle_cpu_percent": 0.0, "rss_kb_after_500_requests": 91648, "pss_kb_after_500_requests": 53050}
-{"name": "node-floor", "runs": 10, "start_ms_median": 355.8, "start_ms_min": 347.2, "start_ms_max": 1336.6, "idle_rss_kb": 71072, "idle_pss_kb": 37351, "idle_cpu_percent": 0.0, "rss_kb_after_500_requests": 75520, "pss_kb_after_500_requests": 41586}
-```
-
-On the Linux machine, with Python 3:
+Raw results are in [`bench/results-2026-12-27.jsonl`](bench/results-2026-12-27.jsonl). On the Linux machine, with Python 3:
 
 ```sh
 AEROS_SERVICES=samba,crond \
-  python3 bench/bench.py blood-slice 7080 /api/health 20 -- dist/aeros-linux-x64
+  python3 bench/bench.py blood 7080 /api/health /api/sensors 20 -- dist/aeros-linux-x64
 
-PORT=7081 HOST=127.0.0.1 AEROS_DB_PATH=/tmp/bench.db AEROS_ADMIN_USER=bench AEROS_ADMIN_PASSWORD="$(openssl rand -base64 18)" \
-  python3 bench/bench.py aerospanel-node 7081 /api/health 10 -- node /opt/aeros-panel/backend/dist/index.js
+PW="$(openssl rand -hex 16)"
+PORT=7081 HOST=127.0.0.1 AEROS_DB_PATH=/tmp/bench.db AEROS_ADMIN_USER=bench AEROS_ADMIN_PASSWORD="$PW" BENCH_LOGIN="bench:$PW" \
+  python3 bench/bench.py aerospanel-node 7081 /api/health /api/system/metrics 10 -- node /opt/aeros-panel/backend/dist/index.js
 
-PORT=7082 python3 bench/bench.py node-floor 7082 / 10 -- node bench/node-floor.mjs
+PORT=7082 python3 bench/bench.py node-floor 7082 / / 10 -- node bench/node-floor.mjs
 ```
 
-1 MB is 1024 KB for memory. Disk sizes are in decimal megabytes.
+Memory is in units of 1024 KB. Disk and page sizes are decimal. The page is the dashboard: HTML, CSS, logo and icon here; HTML, CSS, JavaScript and logo there.
 
 </details>
 
@@ -66,9 +83,10 @@ PORT=7082 python3 bench/bench.py node-floor 7082 / 10 -- node bench/node-floor.m
 
 | View | Data |
 | :--- | :--- |
-| Dashboard | CPU, memory, disk, temperature, battery and uptime, from `/proc`, `/sys` and `df`. State of each service. |
+| Dashboard | CPU, memory, disk, temperature, battery and uptime, from `/proc`, `/sys` and `statvfs`. State of each service. |
 | Projects | State, memory and CPU time of each service. Its last 1000 log lines, 100 at a time. |
 | Monitor | One request to a health URL on this machine: latency, HTTP status, app and database status. |
+| Server info | System, hardware and network, with addresses hidden until you ask. Memory, threads and size of the panel itself. |
 
 It works with systemd (`systemctl show`, `journalctl`) and with OpenRC (`/run/openrc`, `/var/log`). Nothing runs between requests. The pages are HTML and CSS from the server, with no JavaScript.
 
@@ -76,7 +94,9 @@ It works with systemd (`systemctl show`, `journalctl`) and with OpenRC (`/run/op
 
 ![App monitor](docs/monitor.png)
 
-There is a JSON API with the same data: `GET /api/health`, `/api/services`, `/api/services/{name}/logs?page=0`, `/api/sensors` and `POST /api/monitor` with `{"url": "http://127.0.0.1:3000/health"}`.
+![Server identity and panel footprint](docs/server.png)
+
+There is a JSON API with the same data: `GET /api/health`, `/api/services`, `/api/services/{name}/logs?page=0`, `/api/sensors`, `/api/server` and `POST /api/monitor` with `{"url": "http://127.0.0.1:3000/health"}`.
 
 ## Run
 
@@ -107,10 +127,10 @@ You need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
 blood check
 blood lint
 blood test
-blood build -o dist/aeros
+blood build --opt z --lto full -o dist/aeros
 
 # Static Linux binary, from any system. "generic" keeps it running on CPUs without AVX, such as old Celerons.
-BLOOD_CPU=generic blood build --target x86_64-unknown-linux-musl -o dist/aeros-linux-x64
+BLOOD_CPU=generic blood build --target x86_64-unknown-linux-musl --opt z --lto full -o dist/aeros-linux-x64
 ```
 
 <details>
@@ -131,7 +151,7 @@ This is the setup the published numbers were built with:
 - Answers only when `Host` is `localhost` or a loopback address, which stops DNS rebinding.
 - A POST from another origin is refused.
 - Service names go through the same rules as AerosPanel and must be on the configured list.
-- The monitor accepts `http://127.0.0.1` and `http://localhost`, rebuilds the URL itself and does not follow redirects.
+- The monitor accepts `http://127.0.0.1` and `http://localhost`, builds the request itself and does not follow redirects. The address it connects to is fixed to `127.0.0.1` in the code.
 - Read only: it cannot start, stop or change a service.
 
 ## Limits
