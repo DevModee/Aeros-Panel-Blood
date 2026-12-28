@@ -1,4 +1,5 @@
 /dist/
+/compat/assets/
 /.blood/
 *.exe
 *.db
