@@ -4,6 +4,9 @@ import hmac
 import http.client
 import http.server
 import ssl
+import base64
+import socket
+import struct
 import sqlite3
 import threading
 import json
@@ -79,14 +82,26 @@ def check_browser():
         page.locator("#shell summary").click()
         page.locator("#unlock input").fill(password)
         page.locator("#unlock button").click()
-        line = page.locator("#console input")
-        line.fill("n=42")
-        line.press("Enter")
-        expect(line).to_have_value("")
-        expect(page.locator("#console pre")).to_contain_text("n=42")
-        line.fill('echo "result=$n"')
-        line.press("Enter")
-        expect(page.locator("#console pre")).to_contain_text("result=42")
+        expect(page.locator("#screen .xterm")).to_be_visible()
+        page.locator("#screen .xterm").click()
+        page.keyboard.type("n=42")
+        page.keyboard.press("Enter")
+        page.keyboard.type('echo "result=$n"')
+        page.keyboard.press("Enter")
+        expect(page.locator("#screen .xterm-rows")).to_contain_text("result=42")
+        page.keyboard.type("vi browser-check.txt")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(600)
+        page.keyboard.type("iEdited through Chrome", delay=50)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(1100)
+        page.keyboard.type(":wq", delay=50)
+        page.keyboard.press("Enter")
+        for _ in range(40):
+            if (root / "browser-check.txt").exists():
+                break
+            page.wait_for_timeout(100)
+        assert (root / "browser-check.txt").read_text().strip() == "Edited through Chrome"
         page.locator("#disconnect").click()
         expect(page.locator("#unlock")).to_be_visible()
         page.get_by_role("button", name="Sign out").click()
@@ -94,6 +109,41 @@ def check_browser():
         browser.close()
         assert not errors, errors
         print("Chrome login, live logs, shell state and logout passed")
+
+
+def websocket(path, token=None):
+    sock = socket.create_connection(("127.0.0.1", 17083), timeout=5)
+    stream = sock.makefile("rb")
+    key = base64.b64encode(os.urandom(16)).decode()
+    protocols = f"Sec-WebSocket-Protocol: aeros, {token}\r\n" if token else ""
+    sock.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:17083\r\nCookie: {cookie}\r\n"
+                  "Origin: http://127.0.0.1:17083\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n{protocols}\r\n").encode())
+    resp = stream.readline()
+    assert b" 101 " in resp, (path, resp[:40])
+    while stream.readline() not in (b"\r\n", b""):
+        pass
+    return sock, stream
+
+
+def read_until(stream, text):
+    data = b""
+    for _ in range(128):
+        frame = stream.read(2)
+        assert len(frame) == 2 and frame[0] == 130, frame
+        size = frame[1]
+        if size == 126:
+            size = int.from_bytes(stream.read(2), "big")
+        data += stream.read(size)
+        if text in data:
+            return
+    raise RuntimeError("expected output missing")
+
+
+def send_packet(sock, packet):
+    mask = os.urandom(4)
+    assert len(packet) < 126
+    sock.sendall(bytes((130, 128 | len(packet))) + mask + bytes(b ^ mask[i%4] for i, b in enumerate(packet)))
 
 
 def check_terminal():
@@ -113,6 +163,22 @@ def check_terminal():
         time.sleep(.1)
     else:
         raise RuntimeError("no terminal output")
+    sock, stream = websocket("/ws/terminal", headers["X-Aeros-Terminal"])
+    with sock, stream:
+        read_until(stream, b"hello world")
+        send_packet(sock, struct.pack(">BHH", 1, 90, 25))
+        send_packet(sock, b"\0echo pty-$a\r")
+        read_until(stream, b"pty-hello")
+        send_packet(sock, b"\0vi editor-check.txt\r")
+        time.sleep(.6)
+        for byte in b"iAeros editor\x1b:wq\r":
+            send_packet(sock, bytes([0, byte]))
+            time.sleep(.08 if byte != 27 else 1.4)
+        for _ in range(50):
+            if (root / "editor-check.txt").exists():
+                break
+            time.sleep(.1)
+        assert (root / "editor-check.txt").read_text().strip() == "Aeros editor"
     request(path, dict(action="interrupt"), 204, headers)
     request(path, dict(action="close"), 204, headers)
     request(path, dict(action="read"), 403, headers)
@@ -215,7 +281,13 @@ with tempfile.TemporaryDirectory() as tmp:
     run("git", "clone", "-q", origin, app)
     if shutil.which("tmux"):
         os.environ["AEROS_TERMINAL"] = "1"
-    panel = subprocess.Popen([binary])
+    # Hold tar until we have verified that HTTP still responds.
+    tools = Path(tmp) / "bin"
+    tools.mkdir()
+    tar = tools / "tar"
+    tar.write_text(f'#!/bin/sh\ntouch "{root}/started"\nwhile test -e "{root}/hold"; do sleep .1; done\nexec {shutil.which("tar")} "$@"\n')
+    tar.chmod(0o700)
+    panel = subprocess.Popen([binary], env=dict(os.environ, PATH=str(tools)+":"+os.environ["PATH"]))
     cookie = ""
     try:
         time.sleep(0.4)
@@ -228,6 +300,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert ("[Service]" if systemd else "openrc-run") in action("preview", "python", 200)
         if shutil.which("tmux"):
             check_terminal()
+        request("/ws/logs/ab-demo", code=403)
+        request("/ws/logs/ab-demo", code=403, headers={"Origin": "http://example.org"})
+        request("/ws/terminal", code=403, headers={"Origin": "http://127.0.0.1:17083"})
         action("start", name="sshd", code=400)
         action("create", "python")
         action("env", "APP_X=$(id)", 409)
@@ -236,6 +311,13 @@ with tempfile.TemporaryDirectory() as tmp:
         action("disable")
         action("start")
         expect_version("first")
+        sock, stream = websocket("/ws/logs/ab-demo")
+        with sock, stream:
+            read_until(stream, b"GET /")
+            with (root / "units/demo.log").open("a") as log:
+                log.write("appended line\n")
+            read_until(stream, b"appended line")
+        print("Live log socket passed")
         if shutil.which("caddy"):
             (root / "Caddyfile").write_text(
                 "{\n admin 127.0.0.1:17085\n default_bind 127.0.0.1\n auto_https off\n http_port 17086\n https_port 17087\n}\n"
@@ -258,7 +340,20 @@ with tempfile.TemporaryDirectory() as tmp:
         check_alerts(root)
         action("publish")
         assert json.loads(request("/api/status", auth=False)[0]) == [{"name": "demo", "state": "active"}]
-        action("backup")
+        hold = root / "hold"
+        hold.touch()
+        try:
+            action("backup")
+            for _ in range(50):
+                if (root / "started").exists():
+                    break
+                time.sleep(.1)
+            assert (root / "started").exists()
+            assert request("/api/job")[0] == "demo / backup / running"
+            request("/api/sensors")
+            action("deploy", code=409)
+        finally:
+            hold.unlink()
         wait_job()
         with sqlite3.connect(root / "panel.db") as db:
             assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
