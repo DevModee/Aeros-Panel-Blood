@@ -28,7 +28,7 @@ priv fn cpu_store(move first: CpuMemory) -> std.sync.Shared<std.sync.Mutex<CpuMe
 }
 
 /// `first` is the CPU sample taken at start, so the first page already has a usage figure.
-pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, http.Client } {
+pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Net, Loopback, Disk } {
     /// The previous CPU sample. Usage is the difference between two requests, so nothing polls.
     let last_cpu: std.sync.Shared<std.sync.Mutex<CpuMemory>> = cpu_store(move first)
 
@@ -45,6 +45,8 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
         b.add(.Get, "/style.css", 9)?
         b.add(.Get, "/logo.svg", 10)?
         b.add(.Get, "/favicon.svg", 11)?
+        b.add(.Get, "/server", 12)?
+        b.add(.Get, "/api/server", 13)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -75,6 +77,8 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                 9 => asset(http.Response.text(200, STYLE_CSS.clone()), "text/css; charset=utf-8"),
                 10 => asset(http.Response.text(200, LOGO_SVG.clone()), "image/svg+xml"),
                 11 => asset(http.Response.text(200, FAVICON_SVG.clone()), "image/svg+xml"),
+                12 => server(req, cfg, started),
+                13 => http.Response.json(200, read_server(cfg.init)),
                 _ => http.Response.status(404),
             }
         }
@@ -133,7 +137,7 @@ priv fn page_response(status: u16, p: Page) -> http.Response {
     http.Response.text(status, render(p)).with_content_type("text/html; charset=utf-8")
 }
 
-priv fn dashboard(req: http.Request, cfg: Config, before: Option<CpuTicks>, now: Option<CpuTicks>, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process } {
+priv fn dashboard(req: http.Request, cfg: Config, before: Option<CpuTicks>, now: Option<CpuTicks>, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process, Disk } {
     let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
     let p = new_page(.Dashboard, cfg, started)
     p.sensors = read_sensors(cfg.init, before, now)
@@ -154,8 +158,16 @@ priv fn projects(req: http.Request, cfg: Config, started: u64) -> http.Response 
     page_response(200, p)
 }
 
+priv fn server(req: http.Request, cfg: Config, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Net, Disk } {
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    let p = new_page(.Server, cfg, started)
+    p.server = read_server(cfg.init)
+    p.show_ip = field(query, "ip") == .Some("1")
+    page_response(200, p)
+}
+
 /// Checks `raw`, which is the configured URL on GET and the form field on POST. Empty checks nothing.
-priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { std.sys.Fs, http.Client } {
+priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { std.sys.Fs, Loopback } {
     let p = new_page(.Monitor, cfg, started)
     p.monitor_url = raw.clone()
     if raw.len() == 0 { return page_response(200, p) }
@@ -175,7 +187,7 @@ priv fn api_logs(req: http.Request, cfg: Config) -> http.Response needs { std.sy
     http.Response.json(200, read_logs(cfg.init, name, parse_count(field(query, "page") ?? "") ?? 0))
 }
 
-priv fn api_monitor(req: http.Request, cfg: Config) -> http.Response needs { http.Client } {
+priv fn api_monitor(req: http.Request, cfg: Config) -> http.Response needs { Loopback } {
     let body = std.text.from_utf8_lossy(req.body_bytes())
     let ask = std.json.decode<CheckRequest>(body) ?? return refuse(400, "Expected {\"url\": \"http://127.0.0.1:3000/health\"}")
     try {
