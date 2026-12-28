@@ -5,6 +5,7 @@ namespace aeros
 pub struct Credentials { pub username: str, pub password: str }
 
 pub struct Session {
+    pub terminal: str = ""
     pub digest: str = ""
     pub until: u64 = 0
     pub window: u64 = 0

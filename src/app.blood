@@ -2,6 +2,7 @@
 namespace aeros
 
 pub struct Config {
+    pub terminal: bool = false
     pub root: str = ""
     pub verifier: str = ""
     pub port: u16 = 7080
@@ -10,7 +11,7 @@ pub struct Config {
     pub monitor_url: str = ""
 }
 
-priv const CSP: str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+priv const CSP: str = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 @derive(std.Json)
 struct CheckRequest { url: str }
@@ -60,6 +61,8 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
         b.add(.Get, "/api/status", 20)?
         b.add(.Post, "/hooks/{name}", 21)?
         b.add(.Get, "/api/job", 22)?
+        b.add(.Post, "/api/terminal", 23)?
+        b.add(.Get, "/live.js", 24)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -70,6 +73,8 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
             refuse(403, "Cross-origin request blocked")
         } else if http.unmatched_response(req) is .Some(_) {
             http.unmatched_response(req) ?? http.Response.status(404)
+        } else if req.route_id() == 24 {
+            asset(http.Response.text(200, LIVE_JS.clone()), "text/javascript; charset=utf-8")
         } else if cfg.root.is_empty() && req.route_id() >= 14 {
             refuse(403, "Operator mode disabled")
         } else if req.route_id() == 20 {
@@ -106,8 +111,15 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                 12 => server(req, cfg, started),
                 13 => http.Response.json(200, read_server(cfg.init)),
                 17 => {
-                    Shared.with_mutex(session, { mut s => s.digest = "" })
+                    Shared.with_mutex(session, { mut s => close_terminal(cfg, mut s); s.digest = "" })
                     session_response("", 0, false)
+                },
+                23 => {
+                    if req.header("origin") is .None || req.body_bytes().len() > 8192 { return secured(http.Response.status(403)) }
+                    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+                    Shared.with_mutex(session, { mut s =>
+                        terminal_request(cfg, mut s, field(form, "action") ?? "", req.header("x-aeros-terminal") ?? "", field(form, "value") ?? "", started)
+                    })
                 },
                 22 => http.Response.text(200, job_status(cfg.root)),
                 18 | 19 => operator_view(req, cfg, started),
@@ -170,7 +182,7 @@ priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Resp
     page_response(status, p)
 }
 
-priv fn sign_in(req: http.Request, cfg: Config, session: Shared<Mutex<Session>>, now: u64) -> http.Response needs { std.sys.Random } {
+priv fn sign_in(req: http.Request, cfg: Config, session: Shared<Mutex<Session>>, now: u64) -> http.Response needs { std.sys.Random, std.sys.Process } {
     let api = req.route_id() == 16
     let body = std.text.from_utf8_lossy(req.body_bytes())
     let input = if api {
@@ -184,6 +196,7 @@ priv fn sign_in(req: http.Request, cfg: Config, session: Shared<Mutex<Session>>,
     let bytes = std.sys.Random.bytes(32) ?? return refuse(503, "Session unavailable")
     let token = std.enc.hex_str(bytes.view_of())
     Shared.with_mutex(session, { mut s =>
+        close_terminal(cfg, mut s)
         s.digest = std.enc.hex_32(std.crypto.sha256(token))
         s.until = now + 28_800_000_000_000
         s.attempts = 0

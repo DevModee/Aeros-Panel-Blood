@@ -1,0 +1,139 @@
+namespace aeros
+
+pub const TERMINAL_HTML: str = r##"
+<details hidden id=shell>
+<summary>Web terminal</summary>
+<p>Interactive shell as the panel user. One session, 15 minutes. Enter one line at a time.</p>
+<p id=feedback role=status></p>
+<form id=unlock method=post autocomplete=off>
+<input type=password required placeholder="Admin password" aria-label="Admin password" autocomplete=current-password>
+<button class=go>Open shell</button></form>
+<section hidden id=console><pre aria-label="Shell output" tabindex=0></pre>
+<form method=post autocomplete=off><input aria-label=Command placeholder="Enter command" maxlength=2048 spellcheck=false autocapitalize=off>
+<button class=go>Send</button><button type=button id=interrupt class=go>Ctrl+C</button><button type=button id=disconnect class=go>Close</button>
+</form></section></details>
+"##
+
+pub const LIVE_JS: str = r##"
+'use strict';
+const el = id => document.getElementById(id);
+const follow = el('follow');
+const job = el('job');
+const shell = el('shell');
+
+let fetching = false, jobBusy = false;
+async function refreshLogs() {
+  if (fetching) return;
+  if (document.hidden || follow.getAttribute('aria-pressed') !== 'true') return;
+  try {
+    fetching = true;
+    const res = await fetch('/api/services/' + encodeURIComponent(follow.dataset.service) + '/logs');
+    if (!res.ok) throw Error();
+    const data = await res.json();
+    if (follow.getAttribute('aria-pressed') !== 'true') return;
+    const output = document.querySelector('.out pre');
+    const next = data.lines.join('\n') + '\n';
+    if (data.lines.length && output.textContent !== next) output.textContent = next;
+    if (!data.lines.length) output.textContent = data.error || 'Waiting for output';
+    el('lines').textContent = data.lines.length;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  } catch {
+    follow.textContent = 'RETRY';
+    follow.setAttribute('aria-pressed', 'false');
+  } finally {
+    fetching = false;
+    if (!document.hidden && follow.getAttribute('aria-pressed') === 'true') refreshLogs();
+  }
+}
+if (follow) {
+  follow.hidden = false;
+  follow.onclick = () => {
+    const active = follow.getAttribute('aria-pressed') !== 'true';
+    follow.setAttribute('aria-pressed', String(active));
+    follow.textContent = active ? 'PAUSE' : 'LIVE';
+    if (active) refreshLogs();
+  };
+  document.addEventListener('visibilitychange', refreshLogs);
+}
+async function refreshJob() {
+  if (jobBusy || document.hidden || !job.textContent.endsWith(' / running')) return;
+  try {
+    jobBusy = true;
+    const res = await fetch('/api/job');
+    if (!res.ok) throw Error();
+    job.textContent = await res.text();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  } catch { job.textContent = 'Refresh to check release status'; }
+  finally { jobBusy = false; refreshJob(); }
+}
+if (job) {
+  refreshJob();
+  document.addEventListener('visibilitychange', refreshJob);
+}
+
+if (shell) {
+  shell.hidden = false;
+  const unlock = el('unlock'), pane = el('console'), feedback = el('feedback');
+  const screen = pane.querySelector('pre'), input = pane.querySelector('input');
+  let key = '', timer;
+  async function send(action, value = '') {
+    const res = await fetch('/api/terminal', {method:'POST', headers:{'X-Aeros-Terminal':key || 'open'},
+      body:new URLSearchParams({action, value}), keepalive:action === 'close'});
+    if (!res.ok) throw Error(String(res.status));
+    return res.text();
+  }
+  function reset(message) {
+    clearTimeout(timer);
+    key = input.value = screen.textContent = '';
+    pane.hidden = true;
+    unlock.hidden = false;
+    feedback.textContent = message;
+  }
+  async function read() {
+    clearTimeout(timer);
+    if (!key || document.hidden || !shell.open) return;
+    const active = key;
+    try {
+      const text = await send('read');
+      if (key !== active) return;
+      if (screen.textContent !== text) {
+        screen.textContent = text;
+        screen.scrollTop = screen.scrollHeight;
+      }
+      clearTimeout(timer);
+      timer = setTimeout(read, 600);
+    } catch { if (key === active) reset('Session closed.'); }
+  }
+  unlock.onsubmit = async event => {
+    event.preventDefault();
+    const password = unlock.querySelector('input');
+    const button = unlock.querySelector('button');
+    button.disabled = true;
+    try {
+      key = await send('open', password.value);
+      feedback.textContent = '';
+      unlock.hidden = true;
+      pane.hidden = false;
+      input.focus();
+      read();
+    } catch (e) { reset(e.message === '503' ? 'Check tmux and timeout on the host.' : 'Access denied. Check login or retry later.'); }
+    finally { password.value = ''; button.disabled = false; }
+  };
+  pane.querySelector('form').onsubmit = async event => {
+    event.preventDefault();
+    const value = input.value;
+    input.value = '';
+    try { await send('line', value); input.focus(); }
+    catch { feedback.textContent = 'Input rejected or shell unavailable.'; }
+  };
+  el('interrupt').onclick = () => send('interrupt').catch(() => reset('Session closed.'));
+  function disconnect() {
+    if (key) send('close').catch(() => {});
+    reset('Session closed.');
+  }
+  el('disconnect').onclick = disconnect;
+  window.addEventListener('pagehide', disconnect);
+  document.addEventListener('visibilitychange', read);
+  shell.ontoggle = () => { if (!shell.open) disconnect(); };
+}
+"##

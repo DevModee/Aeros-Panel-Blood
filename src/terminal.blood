@@ -1,0 +1,76 @@
+/// Opt-in operator terminal. A private tmux server owns the PTY, never the HTTP listener.
+namespace aeros
+
+priv fn tmux(cfg: Config, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command("tmux")
+    cmd.args = ["-f", "/dev/null", "-S", "${cfg.root}/runtime/terminal.sock"]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.timeout_ns = 2_000_000_000
+    cmd.stderr = .Null
+    cmd
+}
+
+priv fn run_tmux(cfg: Config, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let output = std.sys.Process.run(tmux(cfg, args)) ?? fail std.sys.io(.Invalid, "terminal")
+    output.stdout
+}
+
+/// Pass text through stdin. No browser input in process arguments or tmux commands.
+priv fn send_line(cfg: Config, line: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if line.len() > 2048 { fail std.sys.io(.Invalid, "line") }
+    for i in 0..line.len() {
+        if line.byte(i) < 32 || line.byte(i) == 127 { fail std.sys.io(.Invalid, "line") }
+    }
+    if !line.is_empty() {
+        let cmd = tmux(cfg, ["load-buffer", "-"])
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
+        })?
+        try {
+            std.sys.IoChild.write_all(mut child, line)?
+        } catch {
+            e => { std.sys.IoChild.abort(move child); fail e },
+        }
+        std.sys.IoChild.close_stdin(mut child)
+        let status = std.sys.IoChild.wait(move child)?
+        if !(status is .Code(0)) { fail std.sys.io(.Invalid, "input") }
+        let _ = run_tmux(cfg, ["paste-buffer", "-d", "-t", "panel:"])?
+    }
+    let _ = run_tmux(cfg, ["send-keys", "-t", "panel:", "Enter"])?
+}
+
+pub fn close_terminal(cfg: Config, mut s: Session) needs { std.sys.Process } {
+    if !s.terminal.is_empty() {
+        s.terminal = ""
+        let _ = run_tmux(cfg, ["kill-server"]) ?? ""
+    }
+}
+
+pub fn terminal_request(cfg: Config, mut s: Session, action: str, key: str, value: str, now: u64) -> http.Response needs { std.sys.Process, std.sys.Random } {
+    if !cfg.terminal || cfg.root.is_empty() { return http.Response.status(404) }
+    if action == "open" && key == "open" {
+        if !allow_login(mut s, now) { return http.Response.status(429) }
+        if !password_matches(cfg.verifier, Credentials { username: "admin", password: value.clone() }) { return http.Response.status(403) }
+        let random = std.sys.Random.bytes(32) ?? return http.Response.status(503)
+        let token = std.enc.hex_str(random.view_of())
+        let _ = run_tmux(cfg, ["kill-server"]) ?? ""
+        s.terminal = ""
+        let _ = run_tmux(cfg, ["new-session", "-d", "-s", "panel", "-c", cfg.root.clone(), "-x", "100", "-y", "28",
+            "env", "HISTFILE=/dev/null", "timeout", "-k", "5", "900", "/bin/sh", "-i"]) ?? return http.Response.status(503)
+        s.terminal = std.enc.hex_32(std.crypto.sha256(token))
+        s.attempts = 0
+        return http.Response.text(200, token)
+    }
+    if s.terminal.is_empty() || !std.crypto.ct_eq(s.terminal, std.enc.hex_32(std.crypto.sha256(key))) { return http.Response.status(403) }
+    match action {
+        "close" => close_terminal(cfg, mut s),
+        "line" => send_line(cfg, value) ?? return http.Response.status(400),
+        "interrupt" => { let _ = run_tmux(cfg, ["send-keys", "-t", "panel:", "C-c"]) ?? return http.Response.status(410) },
+        "read" => {
+            let screen = run_tmux(cfg, ["capture-pane", "-pt", "panel:", "-S", "-100"]) ?? return http.Response.status(410)
+            return http.Response.text(200, screen)
+        },
+        _ => return http.Response.status(400),
+    }
+    http.Response.status(204)
+}
