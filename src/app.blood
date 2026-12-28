@@ -92,7 +92,7 @@ pub layer Panel(move cfg: Config, move first: CpuMemory): http.App needs { std.s
                 2 => monitor(cfg, if cfg.root.is_empty() { cfg.monitor_url.clone() } else { std.sys.Fs.read_text("${cfg.root}/monitor") ?? cfg.monitor_url.clone() }, started),
                 3 => monitor(cfg, field(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())), "url") ?? "", started),
                 4 => http.Response.json(200, Alive { status: "ok", init: cfg.init.label() }),
-                5 => http.Response.json(200, list_services(cfg.init, cfg.services)),
+                5 => http.Response.json(200, panel_services(cfg)),
                 6 => {
                     let (before, now) = sample_cpu(last_cpu)
                     http.Response.json(200, read_sensors(cfg.init, before, now))
@@ -136,6 +136,7 @@ priv fn operator_view(req: http.Request, cfg: Config, started: u64) -> http.Resp
     let preview = ""
     let status: u16 = 200
     if req.method() is .Post {
+        if req.body_bytes().len() > 12_000 { return refuse(413, "Form too large") }
         let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
         let op = field(form, "action") ?? ""
         name = field(form, if op == "create" || op == "preview" { "name2" } else { "name" }) ?? ""
@@ -222,8 +223,8 @@ priv fn field(pairs: Vec<(str, str)>, key: str) -> Option<str> {
 }
 
 /// A service is served only if it is on the configured list, which holds manageable names only.
-priv fn configured(cfg: Config, name: str) -> bool {
-    valid_service_name(name) && cfg.services.contains(name)
+priv fn configured(cfg: Config, name: str) -> bool needs { std.sys.Fs } {
+    valid_service_name(name) && (cfg.services.contains(name) || (name.starts_with("ab-") && managed(cfg, name[3..])))
 }
 
 priv fn new_page(move view: View, cfg: Config, started: u64) -> Page needs { std.sys.Fs } {
@@ -236,11 +237,23 @@ priv fn page_response(status: u16, p: Page) -> http.Response {
     http.Response.text(status, render(p)).with_content_type("text/html; charset=utf-8")
 }
 
+priv fn panel_services(cfg: Config) -> Vec<ServiceRow> needs { std.sys.Fs, std.sys.Process } {
+    let rows = list_services(cfg.init, cfg.services)
+    if !cfg.root.is_empty() {
+        for name in managed_names(cfg) {
+            let row = user_row(cfg, name)
+            row.name = "ab-$name"
+            rows.push(row)
+        }
+    }
+    rows
+}
+
 priv fn dashboard(req: http.Request, cfg: Config, before: Option<CpuTicks>, now: Option<CpuTicks>, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process, Disk } {
     let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
     let p = new_page(.Dashboard, cfg, started)
     p.sensors = read_sensors(cfg.init, before, now)
-    p.services = list_services(cfg.init, cfg.services)
+    p.services = panel_services(cfg)
     p.auto_refresh = field(query, "auto") == .Some("1")
     page_response(200, p)
 }
@@ -251,9 +264,9 @@ priv fn projects(req: http.Request, cfg: Config, started: u64) -> http.Response 
     let asked = field(query, "service") ?? (if cfg.services.is_empty() { "" } else { cfg.services[0].clone() })
     if asked.len() > 0 && !configured(cfg, asked) { return refuse(404, "Unknown service") }
     let p = new_page(.Projects, cfg, started)
-    p.services = list_services(cfg.init, cfg.services)
+    p.services = panel_services(cfg)
     p.auto_refresh = field(query, "auto") == .Some("1")
-    if asked.len() > 0 { p.logs = .Some(read_logs(cfg.init, asked, parse_count(field(query, "page") ?? "") ?? 0)) }
+    if asked.len() > 0 { p.logs = .Some(panel_logs(cfg, asked, parse_count(field(query, "page") ?? "") ?? 0)) }
     page_response(200, p)
 }
 
@@ -266,12 +279,14 @@ priv fn server(req: http.Request, cfg: Config, started: u64) -> http.Response ne
 }
 
 /// Checks `raw`, which is the configured URL on GET and the form field on POST. Empty checks nothing.
-priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { std.sys.Fs, Loopback } {
+priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Clock, Loopback } {
     let p = new_page(.Monitor, cfg, started)
     p.monitor_url = raw.clone()
     if raw.len() == 0 { return page_response(200, p) }
     let status: u16 = try {
-        p.health = .Some(check_health(loopback_target(raw, cfg.port.to_u64())?))
+        let health = check_health(loopback_target(raw, cfg.port.to_u64())?)
+        if !cfg.root.is_empty() { p.content = monitor_details(cfg.root, health) }
+        p.health = .Some(move health)
         200
     } catch {
         e => { p.monitor_error = .Some(e.message()); 400 },
@@ -279,11 +294,21 @@ priv fn monitor(cfg: Config, raw: str, started: u64) -> http.Response needs { st
     page_response(status, p)
 }
 
+priv fn panel_logs(cfg: Config, name: str, page: u64) -> LogPage needs { std.sys.Fs, std.sys.Process } {
+    if name.starts_with("ab-") && managed(cfg, name[3..]) {
+        let text = read_tail("${cfg.root}/units/${name[3..]}.log") ?? ""
+        let at = std.num.min(page, LOG_LAST_PAGE)
+        let (lines, older) = page_of(text.lines(), at)
+        return LogPage { service: name.clone(), source: "user service", page: at, lines, older: older && at < LOG_LAST_PAGE }
+    }
+    read_logs(cfg.init, name, page)
+}
+
 priv fn api_logs(req: http.Request, cfg: Config) -> http.Response needs { std.sys.Fs, std.sys.Process } {
     let name = req.param(0) ?? ""
     if !configured(cfg, name) { return refuse(404, "Unknown service") }
     let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
-    http.Response.json(200, read_logs(cfg.init, name, parse_count(field(query, "page") ?? "") ?? 0))
+    http.Response.json(200, panel_logs(cfg, name, parse_count(field(query, "page") ?? "") ?? 0))
 }
 
 priv fn api_monitor(req: http.Request, cfg: Config) -> http.Response needs { Loopback } {

@@ -306,7 +306,7 @@ priv fn render_monitor(mut out: str, p: Page) {
         out.push("</div>")
     }
     out.push("<div class=box><label for=url>HEALTH_URL (loopback only)</label><form method=post action=/monitor>")
-    out.push("<input id=url name=url required maxlength=512 value=\"${esc(p.monitor_url)}\" placeholder=\"http://127.0.0.1:3000/health\" autocomplete=off spellcheck=false><button class=go>RUN_CHECK</button></form></div></div>")
+    out.push("<input id=url name=url required maxlength=512 value=\"${esc(p.monitor_url)}\" placeholder=\"http://127.0.0.1:3000/health\" autocomplete=off spellcheck=false><button class=go>RUN_CHECK</button></form></div>${p.content}</div>")
 }
 
 /// A label and a value. An empty value is shown as not available.

@@ -1,0 +1,64 @@
+namespace aeros
+
+test "operator rejects service aliases and shell fragments" {
+    for n in ["sshd", "ssh.service", "systemd-test", "-f", "/etc", "ok\nbad", "a..b", "app.service"] {
+        assert !project_name(n)
+    }
+    assert project_name("status-api")
+    assert env_lines("APP_API=http://localhost:8080\nPORT=8080\nNODE_ENV=production")
+    for raw in ["LD_PRELOAD=/tmp/file", "APP_X=$(id)", "APP_API=ok;id", "APP_X=a b", "PATH=/tmp", "APP_TEST=ok\nbad"] {
+        assert !env_lines(raw)
+    }
+}
+
+test "templates keep the application in its own workspace" {
+    let cfg = Config { root: "/private", init: .Systemd }
+    for kind in ["node", "python", "java", "static", "native"] {
+        assert unit_text(cfg, "example", kind).contains("WorkingDirectory=/private/apps/example")
+    }
+    assert unit_text(cfg, "ssh", "node").is_empty()
+    assert unit_text(cfg, "good", "sh").is_empty()
+    cfg.init = .OpenRc
+    assert unit_text(cfg, "example", "native").contains("command=/private/apps/example/server")
+    cfg.init = .Demo
+    assert unit_text(cfg, "example", "native").is_empty()
+}
+
+test "sessions expire, rotate and rate limit failures" {
+    let token = std.enc.hex_32(std.crypto.sha256("fixture"))
+    let s = Session { digest: std.enc.hex_32(std.crypto.sha256(token)), until: 10 }
+    assert session_ok(s, "x=1; aeros_sid=$token", 9)
+    assert !session_ok(s, "aeros_sid=$token", 10)
+    assert !session_ok(s, "other=$token", 0)
+    s.digest = ""
+    assert !session_ok(s, "aeros_sid=$token", 9)
+    for _ in 0..5 { assert allow_login(mut s, 1) }
+    assert !allow_login(mut s, 2)
+    assert allow_login(mut s, 60_000_000_002)
+    assert !valid_verifier("admin::")
+}
+
+test "Caddy labels and revision names cannot carry directives or flags" {
+    for value in ["a.com\nimport", "*.org", ".", "foo..bar", "http://site", "-site.com", "site.com:80"] {
+        assert !domain_ok(value)
+    }
+    assert domain_ok("www.example.org")
+    assert !commit_id("--hard")
+    assert commit_id(std.enc.hex_32(std.crypto.sha256("test")))
+}
+
+test "operator routes are disabled by default and protected in operator mode" {
+    for enabled in [true, false] {
+        let cfg = Config { init: .OpenRc, root: if enabled { "/private" } else { "" } }
+        provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.Clock.Live, Loopback.Canned, Disk.Fixed, Panel(move cfg, CpuMemory { ticks: .None }) } {
+            let code: u16 = if enabled { 401 } else { 403 }
+            assert http.call(.Get, "/manage").status == code
+            assert http.call(.Post, "/manage", "", "action=backup&name=demo").status == code
+            assert http.call(.Get, "/api/health").status == 200
+            if enabled {
+                assert http.call(.Get, "/api/services").status == 401
+                assert http.call(.Get, "/api/status").status == 404
+            }
+        }
+    }
+}

@@ -3,11 +3,15 @@ import getpass
 import hashlib
 import hmac
 import http.client
+import http.server
+import ssl
+import threading
 import json
 import os
 from pathlib import Path
 import runpy
 import secrets
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -53,6 +57,40 @@ def expect_version(version):
         except OSError:
             time.sleep(0.1)
     raise RuntimeError("test service did not start")
+
+
+def check_alerts(root):
+    received = []
+
+    class Receiver(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    cert = root / "cert.pem"
+    key = root / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
+                    "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
+                    "-addext", "subjectAltName=IP:127.0.0.1"], check=True, stderr=subprocess.DEVNULL)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    with http.server.HTTPServer(("127.0.0.1", 17088), Receiver) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            (root / "alert.curl").write_text(f'url = "https://127.0.0.1:17088/"\ncacert = "{cert}"\n')
+            action("test-alert")
+            action("alerts")
+            action("domain", "broken", 409)
+            action("mute")
+            assert [event["event"] for event in received] == ["test", "operation-failed"]
+            print("Local HTTPS notifications passed")
+        finally:
+            server.shutdown()
 
 
 def commit(version):
@@ -106,6 +144,26 @@ with tempfile.TemporaryDirectory() as tmp:
         action("disable")
         action("start")
         expect_version("first")
+        if shutil.which("caddy"):
+            (root / "Caddyfile").write_text(
+                "{\n admin 127.0.0.1:17085\n default_bind 127.0.0.1\n auto_https off\n http_port 17086\n https_port 17087\n}\n"
+                "http://localhost:17086 {\n respond ok\n}\nimport domains/*.caddy\n")
+            proxy = subprocess.Popen(["caddy", "run", "--config", root / "Caddyfile"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     env=dict(os.environ, XDG_DATA_HOME=str(root / "data")))
+            try:
+                time.sleep(1)
+                assert proxy.poll() is None
+                request("/manage", dict(action="domain", name="demo", value="app.example.org", port=17084), 303)
+                config = urllib.request.urlopen("http://127.0.0.1:17085/config/").read()
+                assert b"127.0.0.1:17084" in config
+                action("unlink")
+                assert b"127.0.0.1:17084" not in urllib.request.urlopen("http://127.0.0.1:17085/config/").read()
+                print("Caddy reload and removal passed")
+            finally:
+                proxy.terminate()
+                proxy.wait(10)
+        check_alerts(root)
         action("publish")
         assert json.loads(request("/api/status", auth=False)[0]) == [{"name": "demo", "state": "active"}]
         action("backup")
@@ -124,14 +182,20 @@ with tempfile.TemporaryDirectory() as tmp:
         key = secrets.token_hex(32)
         (root / "units/demo.key").write_text(key)
         action("hook")
-        body = json.dumps({"ref": "refs/heads/main", "after": commit("third")}).encode()
+        body = json.dumps({"ref": "refs/heads/main", "after": commit("third"), "repository": {"name": "demo"}}).encode()
         request("/hooks/demo", body, 403, auth=False)
         headers = {"X-Hub-Signature-256": "sha256=" + hmac.new(key.encode(), body, hashlib.sha256).hexdigest()}
         request("/hooks/demo", body, headers=headers, auth=False)
         expect_version("third")
         request("/hooks/demo", body, 409, headers, False)
         action("monitor", "http://127.0.0.1:17084/")
-        assert "HEALTHY" in request("/monitor")[0]
+        view = request("/monitor")[0]
+        assert "HEALTHY" in view and "Recent checks" in view
+        assert "ab-demo" in request("/projects")[0]
+        assert "GET /" in request("/api/services/ab-demo/logs")[0]
+        action("force")
+        assert json.loads((root / "fallback/override.json").read_text())["forced"]
+        action("auto")
         action("stop")
         action("remove", "demo")
         assert app.exists()
