@@ -20,7 +20,7 @@ test "operator access alone does not grant terminal access" {
 }
 
 test "release status reports stopped workers and discards invalid records" {
-    provide { std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.MemFs, State.Files, std.sys.Process.Test } {
         std.sys.Fs.create_dir_mode("/private", 448u32)?
         for raw in ["", "bad", "good:unknown:1", "../path:deploy:2", "good:deploy:NaN"] {
             std.sys.Fs.write_atomic("/private/release", raw)?
@@ -81,7 +81,7 @@ test "Caddy labels and revision names cannot carry directives or flags" {
 test "operator routes are disabled by default and protected in operator mode" {
     for enabled in [true, false] {
         let cfg = Config { init: .OpenRc, root: if enabled { "/private" } else { "" } }
-        provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.Clock.Live, Loopback.Canned, Disk.Fixed, Panel(move cfg, CpuMemory { ticks: .None }) } {
+        provide { std.sys.MemFs, State.Files, std.sys.Process.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.Clock.Live, Loopback.Canned, Disk.Fixed, Panel(move cfg, CpuMemory { ticks: .None }) } {
             let code: u16 = if enabled { 401 } else { 403 }
             assert http.call(.Get, "/api/job").status == code
             assert http.call(.Post, "/api/terminal").status == code
