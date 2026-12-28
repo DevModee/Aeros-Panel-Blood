@@ -68,6 +68,7 @@ pub fn main() -> u8 {
                 let listener = http.listen(port)?
                 defer { std.sys.Net.close(move listener) ?? () }
                 std.sys.Stdio.eprintln("AerosPanel Blood ($mode) on http://127.0.0.1:$port")
+                if std.os.target() is .Linux { StreamSys.activity() }
                 let options = http.ServeOptions { max_conns: 64, config: http.Config { max_body: 65536, queue_at_cap: true } }
                 http.serve_exchange_on(listener, options)?
             }
