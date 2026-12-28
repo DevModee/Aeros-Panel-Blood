@@ -34,9 +34,17 @@ pub struct Health {
     pub error: Option<str> = .None
 }
 
-/// Checks `raw` and rebuilds it as `http://127.0.0.1:port/path`. The request goes to the rebuilt
-/// URL, never to the caller's text, so no DNS lookup and no parser disagreement is involved.
-pub fn loopback_target(raw: str, own_port: u64) -> str fails { TargetError } {
+/// A port and a path on 127.0.0.1. There is no field for another host.
+pub struct Target {
+    pub port: u64
+    pub path: str
+}
+
+pub fn Target.url(t: Target) -> str { "http://127.0.0.1:${t.port}${t.path}" }
+
+/// Reads `raw` into a target. The request is built from the target, never from the caller's text,
+/// so no DNS lookup and no parser disagreement is involved.
+pub fn loopback_target(raw: str, own_port: u64) -> Target fails { TargetError } {
     let url = raw.trim().clone()
     if url.len() > 512 { fail .Invalid }
     for i in 0..url.len() {
@@ -72,47 +80,37 @@ pub fn loopback_target(raw: str, own_port: u64) -> str fails { TargetError } {
     let path = rest[end..].clone()
     if (try path.find("#")).ok() is .Some(hash) { path = path[0..hash].clone() }
     if !path.starts_with("/") { path = "/$path" }
-    "http://127.0.0.1:$port$path"
+    Target { port, path }
 }
 
 /// One GET, no redirects followed: a local service must not be able to bounce the panel elsewhere.
-pub fn check_health(url: str) -> Health needs { http.Client } {
-    let health = Health { url: url.clone() }
-    let request = http.ClientRequest.get(url)
-        .with_timeout(http.ClientTimeout {
-            connect_ms: 1_000,
-            headers_ms: MONITOR_TIMEOUT_MS,
-            total_ms: MONITOR_TIMEOUT_MS,
-            idle_ms: MONITOR_TIMEOUT_MS,
-        })
-        .with_max_response_bytes(64 * 1024)
+pub fn check_health(target: Target) -> Health needs { Loopback } {
+    let health = Health { url: target.url() }
     let started = std.perf.now_ns()
-    try {
-        let reply = http.Client.execute(request)?
-        health.latency_us = (std.perf.now_ns() - started) / 1_000
-        health.http_status = .Some(reply.status.to_u64())
-        health.reachable = reply.status >= 200 && reply.status < 300
-        read_reply(mut health, reply.body)
-    } catch {
-        http.ClientError.Request { kind, .. } => {
+    let reply = try { Loopback.get(target.port, target.path)? } catch {
+        e => {
             health.latency_us = (std.perf.now_ns() - started) / 1_000
-            health.error = .Some(match kind {
-                .Timeout { .. } => "Timed out",
-                .Connect { .. } => "Connection refused",
-                _ => "Request failed",
+            health.error = .Some(match e {
+                .Refused => "Connection refused",
+                .Timeout => "Timed out",
+                .Broken => "Request failed",
             })
+            return health
         },
-        http.ClientError.Response { status, .. } => {
-            health.latency_us = (std.perf.now_ns() - started) / 1_000
-            health.http_status = .Some(status.to_u64())
-            health.error = .Some("Unreadable response")
-        },
+    }
+    health.latency_us = (std.perf.now_ns() - started) / 1_000
+    if parse_reply(reply) is .Some((status, body)) {
+        health.http_status = .Some(status)
+        health.reachable = status >= 200 && status < 300
+        read_reply(mut health, body)
+    } else {
+        health.error = .Some("Unreadable response")
     }
     health
 }
 
-priv fn read_reply(mut health: Health, body: [u8]) {
-    let doc = std.json.Value.parse_bytes(body) ?? return
+priv fn read_reply(mut health: Health, body: str) {
+    let doc = std.json.Value.parse(body) ?? return
     if doc.get_view("status") is .Some(v) { health.app_status = v.as_str() }
     if doc.get_view("services") is .Some(services) {
         if services.get_view("database") is .Some(db) {

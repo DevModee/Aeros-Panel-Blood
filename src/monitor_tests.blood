@@ -1,7 +1,7 @@
 namespace aeros
 
 priv fn target(raw: str) -> str {
-    try { loopback_target(raw, 7080)? } catch {
+    try { loopback_target(raw, 7080)?.url() } catch {
         TargetError.Invalid => "invalid",
         TargetError.NotLoopback => "not-loopback",
         TargetError.SelfCheck => "self",
@@ -36,24 +36,37 @@ test "the panel does not check itself" {
     assert target("http://127.0.0.1:7080/") == "self"
 }
 
+/// Answers by path and refuses the rest, so no test opens a socket.
+pub layer Loopback.Canned: Loopback {
+    fn get(_port: u64, path: str) -> str fails { ProbeError } {
+        match path {
+            "/health" => "HTTP/1.1 200 OK\r\n\r\n{\"status\":\"ok\",\"services\":{\"database\":{\"status\":\"up\",\"latency\":3}}}",
+            "/down" => "HTTP/1.1 503 Busy\r\n\r\nmaintenance",
+            "/moved" => "HTTP/1.1 302 Found\r\nLocation: http://example.com/\r\n\r\n",
+            "/ssh" => "SSH-2.0-OpenSSH_9.9\r\n",
+            "/slow" => fail .Timeout,
+            _ => fail .Refused,
+        }
+    }
+}
+
+priv fn check(path: str) -> Health needs { Loopback } { check_health(Target { port: 3000, path: path.clone() }) }
+
 test "a JSON health reply fills in the details" {
-    provide { http.Client.Stub(.empty()) } {
-        http.ClientStubCtrl.on_get("/health", 200, r#"{"status":"ok","services":{"database":{"status":"up","latency":3}}}"#)
-        let h = check_health("http://127.0.0.1:3000/health")
+    provide { Loopback.Canned } {
+        let h = check("/health")
         assert h.reachable && h.http_status == .Some(200)
         assert h.app_status == .Some("ok") && h.database_status == .Some("up")
     }
 }
 
 test "errors and non-JSON replies are reported, not hidden" {
-    provide { http.Client.Stub(.empty()) } {
-        http.ClientStubCtrl.on_get("/down", 503, "maintenance")
-        http.ClientStubCtrl.on_get("/moved", 302, "")
-        let down = check_health("http://127.0.0.1:3000/down")
+    provide { Loopback.Canned } {
+        let down = check("/down")
         assert !down.reachable && down.http_status == .Some(503) && down.app_status is .None
-        assert !check_health("http://127.0.0.1:3000/moved").reachable
-        assert http.ClientStubCtrl.request_count() == 2
-        let gone = check_health("http://127.0.0.1:3000/nothing-here")
-        assert !gone.reachable && gone.error is .Some(_)
+        assert !check("/moved").reachable
+        assert check("/ssh").error == .Some("Unreadable response")
+        assert check("/slow").error == .Some("Timed out")
+        assert check("/nothing-here").error == .Some("Connection refused")
     }
 }
