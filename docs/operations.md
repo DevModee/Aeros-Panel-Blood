@@ -9,19 +9,32 @@ Use a new absolute path with simple ASCII characters. The Blood binary creates t
 ```sh
 umask 077
 export AEROS_HOME="$HOME/aeros-data"
-./dist/aeros-linux-x64 init
+AEROS_BIN="$HOME/.local/bin/aeros" # or ./dist/aeros-linux-x64
+"$AEROS_BIN" init
 
-# OpenRC only. Keep the normal login environment for systemd --user.
-export XDG_CONFIG_HOME="$AEROS_HOME/config"
-export XDG_RUNTIME_DIR="$AEROS_HOME/runtime"
+# Keep the normal login environment for systemd --user.
+if [ -f /run/openrc/softlevel ]; then
+  export XDG_CONFIG_HOME="$AEROS_HOME/config"
+  export XDG_RUNTIME_DIR="$AEROS_HOME/runtime"
+fi
 
 export AEROS_SERVICES=nginx,postgresql
-./dist/aeros-linux-x64
+"$AEROS_BIN"
 ```
 
 Sign in as `admin` at `http://127.0.0.1:7080/`. The verifier uses scrypt with N=16384, r=8, p=1. Five login attempts per minute. One active HttpOnly SameSite=Strict session, expiring after eight hours, logout, a new login or a restart. Do not run this on a shared or untrusted loopback network.
 
 Without `AEROS_HOME` the original unauthenticated read-only mode is selected. Do not drop the variable when restarting. A configured but invalid directory prevents startup. Use the same environment for scheduled jobs. No system unit or crontab is modified by setup.
+
+Run `init` only once. It reads the password twice with echo disabled. For automation, `init --stdin` reads a single password from a pipe until EOF (12 to 512 bytes, optional final LF). Keep credentials out of the command line. An existing v0.3 workspace can be used directly. Stop the old listener before starting this one.
+
+## Live output and web terminal
+
+In Projects, select a service and click **LIVE** on its newest page with **AUTO** off. The browser fetches the newest 100 lines once per second, pauses in the background and stops on **PAUSE** or navigation. This is a rolling tail, so bursts over 100 lines between updates can skip lines. Use the paginated view or the original log for history.
+
+The optional terminal gives **full shell access as the panel account**. Use only on a trusted local machine. Leave it off on shared systems. Install `tmux` and `timeout`, then start the operator with `AEROS_TERMINAL=1 "$AEROS_BIN"`. In Operations, expand **Web terminal** and enter the admin password again. The panel checks the HTTP origin, the existing session and a separate per-terminal key held in page memory. Each new shell replaces the previous one.
+
+Commands go through stdin to a private tmux PTY running `/bin/sh`. The working directory and variables persist. **Ctrl+C** interrupts the foreground command. Output shows the screen and up to 100 lines of scrollback, refreshed every 600 ms while visible. Use line-oriented commands. Full-screen editors and raw keyboard passthrough are unsupported. Avoid entering secrets. Close the terminal explicitly when finished. Signing out or signing back in closes the session. The shell has a 15 minute timeout even if the browser disconnects. Background processes started from the shell may outlive it.
 
 ## Try an app
 
@@ -38,7 +51,8 @@ Open **Operations**, enter `site`, choose Static, preview and register. Start th
 - Start, stop, restart, enable and disable target only the generated `ab-<name>` user unit. Enable adds it to the default user target or runlevel. Boot activation depends on the host running that user manager with the same environment.
 - Replace the environment with one `KEY=value` per line. Only `PORT`, `NODE_ENV` and `APP_*` are accepted. Values allow ASCII letters, digits and `_./:-`. Restart to apply. Never put secrets in project logs.
 - For Git, pre-clone a trusted repository into `apps/<name>`. Deploy requires a clean checkout, fetches origin/main and detaches at that commit. An optional executable `units/<name>.build` receives the absolute app directory as its one argument. Keep generated files ignored by Git. Rollback swaps with the preceding revision. A failed build or restart attempts to restore the old revision and restart. A successful restart is not an application health check.
-- For a push hook, generate a private per-project key with `openssl rand -hex 32 > "$AEROS_HOME/units/site.key"` under umask 077. Enable the hook in Operations. POST a JSON push with `ref` equal to `refs/heads/main` and `after` equal to the remote commit to `/hooks/site`. Use the trimmed file contents as the HMAC-SHA256 secret and the raw request body as input. Send the hex digest prefixed with `sha256=` in `X-Hub-Signature-256`. The last successful delivery is remembered. Payload limit 64 KiB. Only local callers can reach the listener.
+- Deploy, rollback and signed pushes start a separate copy of the installed executable via `/bin/sh` and `setsid`. Keep the installed file in place. Only one release runs at a time per workspace. Other mutations can return 409 during a release. Read the latest status in Operations or authenticated `GET /api/job`. Git output stays off the HTTP response. A crashed worker is reported as interrupted. Inspect the checkout and running service before retrying. A scheduled backup can also encounter the workspace lock.
+- For a push hook, generate a private per-project key with `openssl rand -hex 32 > "$AEROS_HOME/units/site.key"` under umask 077. Enable the hook in Operations. POST a JSON push with `ref` equal to `refs/heads/main` and `after` equal to the remote commit to `/hooks/site`. Use the trimmed file contents as the HMAC-SHA256 secret and the raw request body as input. Send the hex digest prefixed with `sha256=` in `X-Hub-Signature-256`. HTTP 202 means accepted. Check the job status for completion. The last successful delivery is remembered. Payload limit 64 KiB. Only local callers can reach the listener.
 - Archive now calls tar on the app directory, including .git, into `archives/`. Keep private archives off the web and manage retention separately. For daily backups enable each project and schedule `AEROS_DAILY=1 /absolute/path/aeros-linux-x64` once a day from cron with the same environment. This command runs once and exits. Archives omit the separate units directory and are not database-consistent snapshots.
 - Caddy requires a running instance, the `caddy` CLI and a private `$AEROS_HOME/Caddyfile` containing `import domains/*.caddy`. Apply validates and reloads the file. The old snippet is restored if the command fails. Review your DNS, listeners and Caddy admin endpoint first. Only proxy trusted apps. Never proxy the panel.
 - Public status is opt-in at `/api/status` on loopback. It exposes managed service names and states. Failure notifications cover failed project actions and scheduled backups. Configure an HTTPS destination in `alert.curl` using curl config syntax and test it before enabling. This does not watch for crashes in the background.
@@ -46,4 +60,4 @@ Open **Operations**, enter `site`, choose Static, preview and register. Start th
 
 ## Reproduce the integration test
 
-On Alpine with OpenRC user support or Ubuntu with a working systemd user bus, Python 3, Git, tar, curl and OpenSSL, run `python3 tools/smoke.py ./dist/aeros-linux-x64` as an unprivileged user. It uses a temporary private root and loopback ports 17083 through 17088. It runs an isolated Caddy configuration if the CLI is on PATH. No production account, webhook or project is needed.
+On Alpine with OpenRC user support or Ubuntu with a working systemd user bus, Python 3, Git, tar, curl and OpenSSL, run `python3 tools/smoke.py ./dist/aeros-linux-x64` as an unprivileged user. With tmux installed it also verifies a persistent shell and rejects missing or foreign origins. It uses a temporary private root and loopback ports 17083 through 17088. It runs an isolated Caddy configuration if the CLI is on PATH. No production account, webhook or project is needed.

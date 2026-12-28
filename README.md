@@ -17,11 +17,43 @@ A rewrite of [AerosPanel](https://github.com/DevModee/Aeros-Panel) in [Blood](ht
 
 The [panel source and unit tests](src/) are Blood. GitHub Linguist does not yet recognize `.blood` files, so its language chart counts the Python test and benchmark scripts and the JavaScript benchmark control.
 
-Version 0.3.0 manages user services, deploys Git revisions, rolls back builds, creates backups and configures Caddy. The original monitoring views are still available. The default is read-only. **[Set up operator mode](docs/operations.md)** to enable authentication and writes.
+Version 0.4.0 manages user services, deploys Git revisions in the background, rolls back builds, creates backups and configures Caddy. Projects can follow live logs. The default is read-only. **[Set up operator mode](docs/operations.md)** to enable authentication and writes.
 
-This is an experiment. It uses private files instead of SQLite and supports one active admin session. Deployments block the single request handler, logs are paginated instead of streamed over WebSockets and there is no interactive shell. It does not import a production database. The two panels differ in scope and dependencies.
+This is an experiment. It uses private files instead of SQLite and supports one active admin session. Git releases run in a separate worker. The optional web terminal requires explicit enablement, a second password check and tmux. It does not import a production database. The two panels differ in scope and dependencies.
 
-## Compared with the Node.js panel
+## Install on Linux x86-64
+
+As a non-root user with curl, sha256sum and standard Unix tools, run:
+
+```sh
+curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/DevModee/Aeros-Panel-Blood/v0.4.0/install.sh | sh
+```
+
+[Inspect the installer](install.sh) before running it. It verifies a pinned SHA-256, installs to `~/.local/bin/aeros` and refuses to replace an existing file. Run `"$HOME/.local/bin/aeros"` for local read-only mode. For an admin account follow [operator setup](docs/operations.md). No Python is needed to install the binary or initialize the account.
+
+[Download Linux and Windows x64 builds and SHA256SUMS](https://github.com/DevModee/Aeros-Panel-Blood/releases/tag/v0.4.0). Windows is a read-only demo. Verify both files with `sha256sum -c SHA256SUMS` or use `Get-FileHash -Algorithm SHA256 .\aeros.exe` on Windows.
+
+## Measurements for 0.4.0
+
+On the same Celeron J3160 with Alpine 3.25.0 on December 27, 2026 (Argentina), the Linux executable was **921,800 bytes**. The median time to the first 200 was **5.5 ms** over 20 starts. RSS was **944 KiB idle**, 948 KiB after login and 996 KiB after 1,000 sequential authenticated sensor requests. [Raw sequential run](bench/operator-0.4.0-2026-12-27.jsonl).
+
+| Concurrent clients | Requests | Errors | Successful req/s | p95 | Peak sampled sensor RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,000 | 0 | 692.1 | 1.74 ms | 992 KiB |
+| 8 | 2,000 | 0 | 1,693.9 | 5.18 ms | 1,008 KiB |
+| 32 | 2,000 | 0 | 1,574.0 | 23.68 ms | 1,032 KiB |
+| 64 | 2,000 | 0 | 1,624.1 | 43.62 ms | 1,068 KiB |
+
+The highest process RSS high-water mark was **17,232 KiB (16.83 MiB)** during scrypt login. The sensor column samples the panel's `smaps_rollup` about every 10 ms after authentication and may miss short spikes. Each level uses a fresh process, one login and a shared cookie. Each client requests `/api/sensors` over a fresh loopback connection, then waits for the response. The Python client shares the machine. Builds, terminal sessions and backup processes are outside this workload. [Raw stress results](bench/stress-2026-12-27.jsonl).
+
+Run the stress test as a regular Linux user. It creates a temporary operator workspace and uses four consecutive ports. For the sequential run, use the operator environment and password described below.
+
+```sh
+python3 bench/stress.py ./dist/aeros-linux-x64 --port 17130
+AEROS_SERVICES=samba,crond AEROS_PORT=17134 BENCH_LOGIN="admin:$PW" python3 bench/bench.py blood-0.4.0 17134 /api/health /api/sensors 20 -- ./dist/aeros-linux-x64
+```
+
+## Earlier comparison with the Node.js panel (0.3.0)
 
 Intel Celeron J3160 at 1.60 GHz, 8 GB RAM, Alpine 3.25.0, Linux 7.3.8, OpenRC. Node.js v26.15.0 and Blood 0.0.25. Measured on 2026-12-27 Argentina time, one benchmark instance at a time, warm file cache. [Raw results](bench/operator-2026-12-27.jsonl).
 
@@ -43,7 +75,7 @@ These are process measurements from /proc, in KiB or MiB (1024-based). Idle is s
 
 RSS includes file-backed and shared pages. A running Node process can share pages with other services. The N3060 numbers from the original project's Debian cgroup measurements (27.1 MB, later 15.3 to 20.4 MB) are a different metric and machine. Do not use them to calculate a speedup.
 
-The Linux binary is **871,208 bytes**. The Alpine Node executable is 61,256,120 bytes, plus 31,020 KiB of allocated disk space across backend/dist, backend/node_modules and frontend/dist. The Blood binary does not include external tools like Git, tar, curl, Caddy or the applications' runtimes. The idle memory numbers do not measure peak memory while hashing passwords, compiling, deploying or backing up.
+The 0.3.0 Linux binary was **871,208 bytes**. The Alpine Node executable is 61,256,120 bytes, plus 31,020 KiB of allocated disk space across backend/dist, backend/node_modules and frontend/dist. The Blood binary does not include external tools like Git, tar, curl, Caddy or the applications' runtimes. The idle memory numbers do not measure peak memory while hashing passwords, compiling, deploying or backing up.
 
 ### Reproduce
 
@@ -78,11 +110,11 @@ Screenshots show the Linux responses during an isolated OpenRC test with a real 
 | :--- | :--- |
 | Operations | User services, templates, environment, deploy and rollback, backups, Caddy, status and notifications. |
 | Dashboard | CPU, memory, disk, temperature, battery and uptime, from `/proc`, `/sys` and `statvfs`. State of each service. |
-| Projects | State, memory and CPU time of each service. Its last 1000 log lines, 100 at a time. |
+| Projects | State, memory and CPU time of each service. Follow live output or page through 1,000 lines, 100 at a time. |
 | Monitor | One request to a health URL on this machine: latency, HTTP status, app and database status. |
 | Server info | System, hardware and network, with addresses hidden until you ask. Memory, threads and size of the panel itself. |
 
-The monitoring code supports systemd (`systemctl show`, `journalctl`) and with OpenRC (`/run/openrc`, `/var/log`). Nothing runs between requests. The pages are HTML and CSS from the server, with no JavaScript.
+The monitoring code supports systemd (`systemctl show`, `journalctl`) and with OpenRC (`/run/openrc`, `/var/log`). Pages render on the server. Projects and Operations load a small local script for live controls. The monitor performs no background polling.
 
 ![Services and logs](docs/projects.png)
 
@@ -153,7 +185,7 @@ This is the setup the published numbers were built with:
 - Blood is a pre-alpha. Its Windows support is experimental and its formatter does not exist yet.
 - OpenRC ran on real hardware with a disposable Python service. Systemd parsing and unit templates have tests, but the user manager was not exercised on a real systemd host. See [the smoke test](tools/smoke.py).
 - OpenRC has no memory accounting, so memory is the RSS of the service's process tree. Services without a pidfile show `N/A`.
-- It serves one request at a time, and shows only one battery and one temperature.
+- The HTTP handler processes requests serially. Connections queue at the 64-connection limit. Tasks other than Git releases, including backups, can still block the UI. The dashboard shows one battery and one temperature.
 
 ## License
 
