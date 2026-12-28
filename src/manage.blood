@@ -33,7 +33,7 @@ pub fn management(cfg: Config, selected: str, notice: str, preview: str) -> str 
         let ram = if row.memory_bytes is .Some(m) { show_bytes(m) } else { "N/A" }
         let cpu = if row.cpu_ms is .Some(ms) { show_duration_ms(ms) } else { "N/A" }
         let f = form(n)
-        out.push("<section class=card><h3>$n <span class=badge>${esc(row.state)}</span> $ram RAM · $cpu CPU</h3>$f")
+        out.push("<section class=card><h3>$n <span class=\"badge ${if running(row.state) { "on" } else { "off" }}\">${esc(row.state)}</span> $ram RAM · $cpu CPU</h3>$f")
         for op in ["start", "stop", "restart", "enable", "disable"] { out.push(button(op, op)) }
         out.push("</form><details><summary>Recent output</summary><pre>")
         let (lines, _) = page_of((read_tail("$base.log") ?? "").lines(), 0)

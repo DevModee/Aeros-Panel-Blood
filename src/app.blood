@@ -261,10 +261,10 @@ priv fn dashboard(req: http.Request, cfg: Config, before: Option<CpuTicks>, now:
 /// Shows the first service when the query names none. An unknown name is a 404, never a log read.
 priv fn projects(req: http.Request, cfg: Config, started: u64) -> http.Response needs { std.sys.Fs, std.sys.Process } {
     let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
-    let asked = field(query, "service") ?? (if cfg.services.is_empty() { "" } else { cfg.services[0].clone() })
-    if asked.len() > 0 && !configured(cfg, asked) { return refuse(404, "Unknown service") }
     let p = new_page(.Projects, cfg, started)
     p.services = panel_services(cfg)
+    let asked = field(query, "service") ?? (if p.services.is_empty() { "" } else { p.services[0].name.clone() })
+    if asked.len() > 0 && !configured(cfg, asked) { return refuse(404, "Unknown service") }
     p.auto_refresh = field(query, "auto") == .Some("1")
     if asked.len() > 0 { p.logs = .Some(panel_logs(cfg, asked, parse_count(field(query, "page") ?? "") ?? 0)) }
     page_response(200, p)
