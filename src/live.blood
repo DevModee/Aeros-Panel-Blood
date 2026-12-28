@@ -1,17 +1,17 @@
 namespace aeros
 
 pub const TERMINAL_HTML: str = r##"
+<link rel=stylesheet href=/xterm.css><script defer src=/xterm.js></script>
 <details hidden id=shell>
 <summary>Web terminal</summary>
-<p>Interactive shell as the panel user. One session, 15 minutes. Enter one line at a time.</p>
+<p>Interactive shell as the panel user. One session, 15 minutes. Full PTY with keyboard input and automatic resizing.</p>
 <p id=feedback role=status></p>
 <form id=unlock method=post autocomplete=off>
 <input type=password required placeholder="Admin password" aria-label="Admin password" autocomplete=current-password>
 <button class=go>Open shell</button></form>
-<section hidden id=console><pre aria-label="Shell output" tabindex=0></pre>
-<form method=post autocomplete=off><input aria-label=Command placeholder="Enter command" maxlength=2048 spellcheck=false autocapitalize=off>
-<button class=go>Send</button><button type=button id=interrupt class=go>Ctrl+C</button><button type=button id=disconnect class=go>Close</button>
-</form></section></details>
+<section hidden id=console><div id=screen aria-label="Shell output"></div>
+<button type=button id=interrupt class=go>Ctrl+C</button><button type=button id=escape class=go>Esc</button><button type=button id=disconnect class=go>Close</button>
+</section></details>
 "##
 
 pub const LIVE_JS: str = r##"
@@ -21,39 +21,49 @@ const follow = el('follow');
 const job = el('job');
 const shell = el('shell');
 
-let fetching = false, jobBusy = false;
-async function refreshLogs() {
-  if (fetching) return;
-  if (document.hidden || follow.getAttribute('aria-pressed') !== 'true') return;
-  try {
-    fetching = true;
-    const res = await fetch('/api/services/' + encodeURIComponent(follow.dataset.service) + '/logs');
-    if (!res.ok) throw Error();
-    const data = await res.json();
-    if (follow.getAttribute('aria-pressed') !== 'true') return;
-    const output = document.querySelector('.out pre');
-    const next = data.lines.join('\n') + '\n';
-    if (data.lines.length && output.textContent !== next) output.textContent = next;
-    if (!data.lines.length) output.textContent = data.error || 'Waiting for output';
-    el('lines').textContent = data.lines.length;
-    await new Promise(resolve => setTimeout(resolve, 1000));
-  } catch {
-    follow.textContent = 'RETRY';
-    follow.setAttribute('aria-pressed', 'false');
-  } finally {
-    fetching = false;
-    if (!document.hidden && follow.getAttribute('aria-pressed') === 'true') refreshLogs();
-  }
-}
+const socketURL = path => 'ws://' + location.host + path;
+let jobBusy = false;
 if (follow) {
   follow.hidden = false;
+  let stream, live = false;
+  const output = document.querySelector('.out pre');
+  function stop() {
+    const old = stream;
+    stream = null;
+    if (old) old.close();
+  }
+  function connect() {
+    stop();
+    if (!live || document.hidden) return;
+    const ws = new WebSocket(socketURL('/ws/logs/' + encodeURIComponent(follow.dataset.service)));
+    stream = ws;
+    ws.binaryType = 'arraybuffer';
+    const decoder = new TextDecoder();
+    let text = '';
+    ws.onmessage = event => {
+      if (stream !== ws) return;
+      text = (text + decoder.decode(event.data, {stream:true})).slice(-524288);
+      const lines = text.split('\n');
+      text = lines.slice(text.endsWith('\n') ? -101 : -100).join('\n');
+      output.textContent = text;
+      el('lines').textContent = text.split('\n').length - Number(text.endsWith('\n'));
+    };
+    ws.onclose = () => {
+      if (stream !== ws) return;
+      stream = null;
+      live = false;
+      follow.setAttribute('aria-pressed', 'false');
+      follow.textContent = 'RECONNECT';
+    };
+  }
   follow.onclick = () => {
-    const active = follow.getAttribute('aria-pressed') !== 'true';
-    follow.setAttribute('aria-pressed', String(active));
-    follow.textContent = active ? 'PAUSE' : 'LIVE';
-    if (active) refreshLogs();
+    live = !live;
+    follow.textContent = live ? 'PAUSE' : 'LIVE';
+    follow.setAttribute('aria-pressed', String(live));
+    connect();
   };
-  document.addEventListener('visibilitychange', refreshLogs);
+  document.addEventListener('visibilitychange', connect);
+  window.addEventListener('pagehide', stop);
 }
 async function refreshJob() {
   if (jobBusy || document.hidden || !job.textContent.endsWith(' / running')) return;
@@ -74,66 +84,74 @@ if (job) {
 if (shell) {
   shell.hidden = false;
   const unlock = el('unlock'), pane = el('console'), feedback = el('feedback');
-  const screen = pane.querySelector('pre'), input = pane.querySelector('input');
-  let key = '', timer;
-  async function send(action, value = '') {
-    const res = await fetch('/api/terminal', {method:'POST', headers:{'X-Aeros-Terminal':key || 'open'},
-      body:new URLSearchParams({action, value}), keepalive:action === 'close'});
-    if (!res.ok) throw Error(String(res.status));
-    return res.text();
-  }
-  function reset(message) {
-    clearTimeout(timer);
-    key = input.value = screen.textContent = '';
+  const screen = el('screen'), password = unlock.querySelector('input');
+  let key = '', ws, term, observer, generation = 0;
+  function disconnect(message = 'Session closed.') {
+    generation++;
+    if (observer) observer.disconnect();
+    if (ws) { ws.onclose = null; ws.close(); ws = null; }
+    if (term) { term.dispose(); term = null; }
+    if (key) {
+      fetch('/api/terminal', {method:'POST', headers:{'X-Aeros-Terminal':key},
+        body:new URLSearchParams({action:'close'}), keepalive:true}).catch(() => {});
+    }
+    key = password.value = '';
+    screen.replaceChildren();
     pane.hidden = true;
     unlock.hidden = false;
     feedback.textContent = message;
   }
-  async function read() {
-    clearTimeout(timer);
-    if (!key || document.hidden || !shell.open) return;
-    const active = key;
-    try {
-      const text = await send('read');
-      if (key !== active) return;
-      if (screen.textContent !== text) {
-        screen.textContent = text;
-        screen.scrollTop = screen.scrollHeight;
-      }
-      clearTimeout(timer);
-      timer = setTimeout(read, 600);
-    } catch { if (key === active) reset('Session closed.'); }
+  function send(data) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    for (let i=0; i<data.length; i+=4096) {
+      const bytes = data.subarray(i, i+4096);
+      const packet = new Uint8Array(bytes.length+1);
+      packet.set(bytes,1);
+      ws.send(packet);
+    }
   }
   unlock.onsubmit = async event => {
     event.preventDefault();
-    const password = unlock.querySelector('input');
-    const button = unlock.querySelector('button');
+    const button = unlock.querySelector('button'), run = ++generation;
     button.disabled = true;
     try {
-      key = await send('open', password.value);
-      feedback.textContent = '';
-      unlock.hidden = true;
-      pane.hidden = false;
-      input.focus();
-      read();
-    } catch (e) { reset(e.message === '503' ? 'Check tmux and timeout on the host.' : 'Access denied. Check login or retry later.'); }
+      const res = await fetch('/api/terminal', {method:'POST',headers:{'X-Aeros-Terminal':'open'},
+        body:new URLSearchParams({action:'open',value:password.value})});
+      if (!res.ok) throw Error(String(res.status));
+      key = await res.text();
+      if (run !== generation) return disconnect();
+      ws = new WebSocket(socketURL('/ws/terminal'), ['aeros', key]);
+      ws.binaryType = 'arraybuffer';
+      ws.onclose = () => disconnect();
+      ws.onopen = () => {
+        unlock.hidden = true;
+        pane.hidden = false;
+        feedback.textContent = '';
+        term = new Terminal({fontSize:14, scrollback:1000, cursorBlink:true, allowProposedApi:false,
+          theme:{background:'#080808',foreground:'#eeeeee',cursor:'#ef4444'}});
+        const fit = new FitAddon.FitAddon();
+        term.loadAddon(fit);
+        term.open(screen);
+        term.onData(text => send(new TextEncoder().encode(text)));
+        term.onBinary(text => send(Uint8Array.from(text,c=>c.charCodeAt(0))));
+        const resize = ({cols, rows}) => {
+          if (ws && ws.readyState === WebSocket.OPEN) ws.send(Uint8Array.of(1,cols>>8,cols,rows>>8,rows));
+        };
+        term.onResize(resize);
+        fit.fit();
+        resize(term);
+        observer = new ResizeObserver(() => { if (term) fit.fit(); });
+        observer.observe(screen);
+        term.focus();
+      };
+      ws.onmessage = event => { if (term) term.write(new Uint8Array(event.data)); };
+    } catch (e) { disconnect(e.message === '503' ? 'Check tmux and timeout on the host.' : 'Access denied. Check login or retry later.'); }
     finally { password.value = ''; button.disabled = false; }
   };
-  pane.querySelector('form').onsubmit = async event => {
-    event.preventDefault();
-    const value = input.value;
-    input.value = '';
-    try { await send('line', value); input.focus(); }
-    catch { feedback.textContent = 'Input rejected or shell unavailable.'; }
-  };
-  el('interrupt').onclick = () => send('interrupt').catch(() => reset('Session closed.'));
-  function disconnect() {
-    if (key) send('close').catch(() => {});
-    reset('Session closed.');
-  }
-  el('disconnect').onclick = disconnect;
-  window.addEventListener('pagehide', disconnect);
-  document.addEventListener('visibilitychange', read);
+  el('interrupt').onclick = () => { send(Uint8Array.of(3)); term.focus(); };
+  el('escape').onclick = () => { send(Uint8Array.of(27)); term.focus(); };
+  el('disconnect').onclick = () => disconnect();
+  window.addEventListener('pagehide', () => disconnect());
   shell.ontoggle = () => { if (!shell.open) disconnect(); };
 }
 "##

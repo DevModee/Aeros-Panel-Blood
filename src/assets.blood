@@ -119,6 +119,9 @@ nav form{padding:12px}
 #shell{border:1px solid var(--gray);padding:16px}
 #shell pre{font:13px/1.45 monospace;padding:12px;max-height:45vh;overflow:auto;background:#050505;white-space:pre;color:var(--text)}
 #shell input{flex:1;min-width:0}
+#screen{height:clamp(280px,55vh,760px);background:#080808;margin:12px 0;padding:6px}
+#screen .xterm{height:100%}
+#console button{margin-right:8px}
 #job,#shell summary,#follow[aria-pressed=true]{color:var(--accent)}
 @media(max-width:800px){
 body{display:block;height:auto;overflow:auto}
