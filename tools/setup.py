@@ -16,7 +16,7 @@ if not 12 <= len(password.encode()) <= 512 or password != getpass.getpass("Repea
     sys.exit("Passwords must match and be 12 to 512 bytes")
 os.umask(0o077)
 root.mkdir(mode=0o700)
-for sub in ("apps", "archives", "units", "config/rc/init.d", "config/rc/runlevels/default", "domains", "runtime"):
+for sub in ("apps", "archives", "units", "config/rc/init.d", "config/rc/runlevels/default", "domains", "runtime", "fallback"):
     (root / sub).mkdir(parents=True)
 salt = secrets.token_hex(16)
 key = hashlib.scrypt(password.encode(), salt=salt.encode(), n=16384, r=8, p=1, dklen=64)

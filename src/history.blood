@@ -1,0 +1,36 @@
+/// Monitor samples contain timing and status only. Never store URLs, headers or response bodies.
+namespace aeros
+
+@derive(std.Json)
+struct Override { forced: bool, updatedAt: i64, reason: str }
+
+pub fn override_backup(root: str, forced: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let value = Override { forced, updatedAt: std.sys.Clock.wall().ns / 1_000_000, reason: "Operator" }
+    std.sys.Fs.write_atomic("$root/fallback/override.json", std.json.encode(value))?
+}
+
+pub fn monitor_details(root: str, h: Health) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let path = "$root/samples"
+    let samples = (std.sys.Fs.read_text(path) ?? "").lines()
+    let state = if h.reachable { "up" } else { "down" }
+    let now = std.sys.Clock.wall().ns
+    let history = ""
+    let start = if samples.len() > 19 { samples.len() - 19 } else { 0 }
+    for i in start..samples.len() { history.push("${samples[i]}\n") }
+    history.push("${now / 1_000_000}  $state  ${show_micros(h.latency_us)}\n")
+    let saved = try { std.sys.Fs.write_atomic(path, history)?; true } catch { std.sys.IoError { .. } => false }
+    let out = "<section class=card><h3>Recent checks · all targets · Unix ms</h3><pre>${esc(history)}</pre>"
+    if !saved { out.push("<p>History could not be saved.</p>") }
+    let dir = "$root/fallback"
+    if std.sys.Fs.exists(dir) ?? false {
+        let setting = std.json.decode<Override>(std.sys.Fs.read_text("$dir/override.json") ?? "") ?? Override { forced: false, updatedAt: 0, reason: "" }
+        if (try std.sys.Fs.stat("$dir/catalog.json")).ok() is .Some(info) {
+            let age = std.num.max(now - info.modified.ns, 0).to_u64() / 1_000_000_000
+            out.push("<p>Catalog · ${show_bytes(info.len)} · ${show_seconds(age)} old</p>")
+        } else { out.push("<p>No catalog snapshot</p>") }
+        let (op, label) = if setting.forced { ("auto", "Return to automatic mode") } else { ("force", "Force fallback") }
+        out.push("<form method=post action=/manage><button class=go name=action value=$op>$label</button></form>")
+    }
+    out.push("</section>")
+    out
+}

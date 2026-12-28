@@ -25,6 +25,7 @@ pub fn operate(cfg: Config, name: str, action: str, value: str, port: u64) needs
         "publish" | "unpublish" => return marker("$root/public", action == "publish")?,
         "alerts" | "mute" => return marker("$root/alerts", action == "alerts")?,
         "test-alert" => return notify_failure(cfg, "panel", "test")?,
+        "force" | "auto" => return override_backup(root, action == "force")?,
         "monitor" => {
             if !value.is_empty() && (try loopback_target(value, cfg.port.to_u64())).ok() is .None { fail std.sys.io(.Invalid, "monitor") }
             return std.sys.Fs.write_atomic("$root/monitor", value)?
@@ -38,7 +39,7 @@ pub fn operate(cfg: Config, name: str, action: str, value: str, port: u64) needs
         "start" | "stop" | "restart" | "enable" | "disable" => control(cfg, name, action)?,
         "backup" => backup(cfg, name)?,
         "daily" | "pause" => marker("$base.daily", action == "daily")?,
-        "deploy" | "rollback" => deploy(cfg, name, action == "rollback")?,
+        "deploy" | "rollback" => deploy(cfg, name, action == "rollback", value)?,
         "hook" | "unhook" => {
             if action == "hook" && (std.sys.Fs.read_text("$base.key") ?? "").trim().len() < 32 { fail std.sys.io(.Invalid, "key") }
             marker("$base.hook", action == "hook")?
@@ -88,7 +89,7 @@ pub fn signed_push(req: http.Request, cfg: Config) -> http.Response needs { std.
     if push.ref != "refs/heads/main" || !commit_id(push.after) { return http.Response.status(400) }
     let path = "${cfg.root}/units/$name.delivery"
     if (std.sys.Fs.read_text(path) ?? "") == push.after { return http.Response.status(409) }
-    operate(cfg, name, "deploy", "", 0) ?? return http.Response.status(409)
+    operate(cfg, name, "deploy", push.after, 0) ?? return http.Response.status(409)
     std.sys.Fs.write_atomic(path, push.after) ?? return http.Response.status(500)
     http.Response.status(200)
 }
