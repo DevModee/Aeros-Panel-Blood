@@ -6,6 +6,7 @@ pub enum View {
     Dashboard,
     Projects,
     Monitor,
+    Server,
 }
 
 pub struct Page {
@@ -19,6 +20,9 @@ pub struct Page {
     pub health: Option<Health> = .None
     pub monitor_error: Option<str> = .None
     pub auto_refresh: bool = false
+    pub server: ServerInfo = ServerInfo {}
+    /// Addresses stay masked until asked for, so a screenshot does not leak them.
+    pub show_ip: bool = false
     /// Resident memory of this process, when the host reports it.
     pub own_rss: Option<u64> = .None
     pub started_ns: u64 = 0
@@ -53,7 +57,7 @@ pub fn show_seconds(s: u64) -> str {
 
 pub fn show_micros(us: u64) -> str { "${us / 1000}.${two(us % 1000 / 10)} ms" }
 
-priv const VERSION: str = "v0.1.0"
+priv const VERSION: str = "v0.2.0"
 
 // Lucide icons (ISC), the set the Node.js panel uses.
 priv const ICON_TERMINAL: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M12 19h8M4 17l6-6-6-6\"/></svg>"
@@ -62,6 +66,8 @@ priv const ICON_ACTIVITY: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=
 priv const ICON_CPU: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M12 20v2M12 2v2M17 20v2M17 2v2M2 12h2M2 17h2M2 7h2M20 12h2M20 17h2M20 7h2M7 20v2M7 2v2\"/><rect x=4 y=4 width=16 height=16 rx=2 /><rect x=8 y=8 width=8 height=8 rx=1 /></svg>"
 priv const ICON_THERMOMETER: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M14 4v10.540a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z\"/></svg>"
 priv const ICON_SERVER: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><rect width=20 height=8 x=2 y=2 rx=2 /><rect width=20 height=8 x=2 y=14 rx=2 /><path d=\"M6 6h.010M6 18h.010\"/></svg>"
+priv const ICON_NETWORK: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><rect x=16 y=16 width=6 height=6 rx=1 /><rect x=2 y=16 width=6 height=6 rx=1 /><rect x=9 y=2 width=6 height=6 rx=1 /><path d=\"M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8\"/></svg>"
+priv const ICON_GAUGE: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"m12 14 4-4M3.340 19a10 10 0 1 1 17.320 0\"/></svg>"
 priv const ICON_REFRESH: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M3 12a9 9 0 0 1 9-9 9.750 9.750 0 0 1 6.740 2.740L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.750 9.750 0 0 1-6.740-2.740L3 16M8 16H3v5\"/></svg>"
 
 /// `[=====---------------]`, twenty cells, rounded as the Node.js panel rounds them.
@@ -94,6 +100,7 @@ priv fn here(p: Page, auto: bool) -> str {
         .Dashboard => if auto { "/?auto=1" } else { "/" },
         .Projects => if p.logs is .Some(l) { log_link(l.service, l.page, auto) } else if auto { "/projects?auto=1" } else { "/projects" },
         .Monitor => "/monitor",
+        .Server => "/server",
     }
 }
 
@@ -115,6 +122,7 @@ pub fn render(p: Page) -> str {
         .Dashboard => render_dashboard(mut body, p),
         .Projects => render_projects(mut body, p),
         .Monitor => render_monitor(mut body, p),
+        .Server => render_server(mut body, p),
     }
     // The sidebar shows the build time, so it is written after the page body.
     render_sidebar(mut out, p)
@@ -129,6 +137,7 @@ priv fn view_name(v: View) -> str {
         .Dashboard => "DASHBOARD",
         .Projects => "PROJECTS",
         .Monitor => "MONITOR",
+        .Server => "SERVER_INFO",
     }
 }
 
@@ -143,6 +152,7 @@ priv fn render_sidebar(mut out: str, p: Page) {
     nav_item(mut out, p.view, .Dashboard, "/", ICON_TERMINAL)
     nav_item(mut out, p.view, .Projects, "/projects", ICON_FOLDER)
     nav_item(mut out, p.view, .Monitor, "/monitor", ICON_ACTIVITY)
+    nav_item(mut out, p.view, .Server, "/server", ICON_SERVER)
     out.push("</ul></nav><div class=who><dl><dt>RUNTIME</dt><dd>BLOOD 0.0.25</dd><dt>INIT</dt><dd>${upper(p.init.label())}</dd>")
     if p.own_rss is .Some(rss) { out.push("<dt>PANEL_RSS</dt><dd>${show_bytes(rss)}</dd>") }
     out.push("<dt>PAGE_BUILD</dt><dd>${show_micros((std.perf.now_ns() - p.started_ns) / 1000)}</dd></dl>")
@@ -287,4 +297,43 @@ priv fn render_monitor(mut out: str, p: Page) {
     }
     out.push("<div class=box><label for=url>HEALTH_URL (loopback only)</label><form method=post action=/monitor>")
     out.push("<input id=url name=url required maxlength=512 value=\"${esc(p.monitor_url)}\" placeholder=\"http://127.0.0.1:3000/health\" autocomplete=off spellcheck=false><button class=go>RUN_CHECK</button></form></div></div>")
+}
+
+/// A label and a value. An empty value is shown as not available.
+priv fn fact(mut out: str, label: str, value: str) {
+    out.push("<div><dt>$label</dt><dd>${if value.len() > 0 { esc(value) } else { "N/A" }}</dd></div>")
+}
+
+priv fn bytes_or_na(n: Option<u64>) -> str { if n is .Some(v) { show_bytes(v) } else { "" } }
+
+priv fn count_or_na(n: Option<u64>) -> str { if n is .Some(v) { "$v" } else { "" } }
+
+priv fn render_server(mut out: str, p: Page) {
+    let s = p.server
+    out.push("<div class=page>")
+    render_notice(mut out, p)
+    out.push("<header class=head><div><h2>SERVER_IDENTITY</h2><p>Hardware, system and what this panel costs it.</p></div></header><div class=\"grid two\">")
+    out.push("<section class=card><h3>${ICON_SERVER}OS_INFO</h3><dl class=facts>")
+    fact(mut out, "HOSTNAME", s.hostname)
+    fact(mut out, "OS", s.os)
+    fact(mut out, "KERNEL", s.kernel)
+    fact(mut out, "UPTIME", if s.uptime_s is .Some(up) { show_seconds(up) } else { "" })
+    out.push("</dl></section><section class=card><h3>${ICON_CPU}HARDWARE</h3><dl class=facts>")
+    fact(mut out, "CPU", s.cpu)
+    fact(mut out, "THREADS", count_or_na(s.cores))
+    fact(mut out, "MEMORY", bytes_or_na(s.memory_total))
+    fact(mut out, "STORAGE", bytes_or_na(s.disk_total))
+    out.push("</dl></section><section class=card><h3>${ICON_NETWORK}NETWORK")
+    out.push(if p.show_ip { "<span class=tools><a class=icon href=/server>HIDE</a></span>" } else { "<span class=tools><a class=icon href=\"/server?ip=1\">REVEAL</a></span>" })
+    out.push("</h3><dl class=facts>")
+    fact(mut out, "INTERFACE", s.interface)
+    fact(mut out, "IPV4_LOCAL", if p.show_ip || s.ipv4.len() == 0 { s.ipv4.clone() } else { "***.***.***.***" })
+    fact(mut out, "MAC", if p.show_ip || s.mac.len() == 0 { s.mac.clone() } else { "**:**:**:**:**:**" })
+    fact(mut out, "PANEL_BIND", "127.0.0.1 ONLY")
+    out.push("</dl></section><section class=card><h3>${ICON_GAUGE}PANEL_FOOTPRINT</h3><dl class=facts>")
+    fact(mut out, "RSS", bytes_or_na(s.panel.rss))
+    fact(mut out, "PRIVATE", bytes_or_na(s.panel.private_bytes))
+    fact(mut out, "BINARY", bytes_or_na(s.panel.binary_bytes))
+    fact(mut out, "THREADS", count_or_na(s.panel.threads))
+    out.push("</dl></section></div></div>")
 }

@@ -53,6 +53,10 @@ main{flex:1;min-width:0;overflow:auto;padding:32px}
 .bar{margin-bottom:20px;font-size:12px;letter-spacing:.1em;white-space:nowrap;overflow:hidden}
 .pair{display:flex;justify-content:space-between;gap:12px;margin-bottom:24px;color:var(--dim)}
 .pair.tight{margin-bottom:8px}
+.grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.facts div{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--gray)}
+.facts div:last-child{border:0}
+.facts dt{color:var(--faint)}.facts dd{text-align:right;overflow-wrap:anywhere}
 .count{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:16px;padding:10px;border:1px solid var(--gray);background:#0a0a0a;font-size:12px}
 .count span{display:block;font-size:10px;color:var(--faint)}
 .list li{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--gray);font-size:12px}
@@ -96,7 +100,7 @@ button.go{padding:8px 16px;border:1px solid var(--accent);background:transparent
 button.go:hover{background:var(--accent);color:#000}
 .fail{margin-bottom:24px;padding:12px;border:1px solid var(--red);color:#ff8080;font-size:12px}
 @media(max-width:1300px) and (min-width:801px){.grid{gap:16px}.card{padding:20px}}
-@media(max-width:1100px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}}
+@media(max-width:1100px){.grid,.grid.two{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}}
 @media(max-width:800px){
 body{display:block;height:auto;overflow:auto}
 aside{width:auto;border:0}
@@ -107,4 +111,5 @@ nav a{justify-content:center;gap:8px;padding:12px 4px;font-size:12px;letter-spac
 main{padding:20px 16px}.num{display:none}.head h2{font-size:22px}.card{padding:20px}
 .page.full{height:auto}.split{flex-direction:column}.projects{width:auto;padding:16px}.out{max-height:60vh}
 form{flex-direction:column}}
+@media(max-width:560px){nav a{font-size:11px}nav a svg.i{display:none}}
 "##
