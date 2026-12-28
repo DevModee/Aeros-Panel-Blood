@@ -1,10 +1,10 @@
-/// One release at a time. Dispatch and the worker hand off the same workspace lock.
+/// One job at a time. Dispatch and the worker hand off the same workspace lock.
 /// The short-lived launcher exits so PID 1 reaps the worker even if the panel stops.
 namespace aeros
 
-pub fn job_status(root: str) -> str needs { std.sys.Fs, std.sys.Process } {
-    let parts = (std.sys.Fs.read_text("$root/release") ?? "").split(":")
-    if parts.len() != 3 || !project_name(parts[0]) || (parts[1] != "deploy" && parts[1] != "rollback") { return "" }
+pub fn job_status(root: str) -> str needs { State, std.sys.Process } {
+    let parts = (State.read(root, "release") ?? "").split(":")
+    if parts.len() != 3 || !project_name(parts[0]) || (parts[1] != "deploy" && parts[1] != "rollback" && parts[1] != "backup") { return "" }
     let state = parts[2].clone()
     if state != "succeeded" && state != "failed" {
         let pid = parse_count(state) ?? return ""
@@ -13,37 +13,38 @@ pub fn job_status(root: str) -> str needs { std.sys.Fs, std.sys.Process } {
     "${parts[0]} / ${parts[1]} / $state"
 }
 
-pub fn launch_release(cfg: Config, name: str, action: str, expected: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    if !managed(cfg, name) || (action != "deploy" && action != "rollback") { fail std.sys.io(.Denied, "release") }
+pub fn launch_job(cfg: Config, name: str, action: str, expected: str) needs { State, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !managed(cfg, name) || (action != "deploy" && action != "rollback" && action != "backup") { fail std.sys.io(.Denied, "release") }
     if !expected.is_empty() && (!commit_id(expected) || action != "deploy" ||
-        (std.sys.Fs.read_text("${cfg.root}/units/$name.delivery") ?? "") == expected) {
+        (State.read(cfg.root, "units/$name.delivery") ?? "") == expected) {
         fail std.sys.io(.Invalid, "revision")
     }
     let program = std.sys.Process.self_path()?
     let launch = r#"setsid "$@" </dev/null >/dev/null 2>&1 & echo $!"#
-    let pid = invoke("/bin/sh", ["-c", launch, "aeros", program.clone(), "release-worker", name.clone(), action.clone(), expected.clone()])?
+    let pid = invoke("/bin/sh", ["-c", launch, "aeros", program.clone(), "job-worker", name.clone(), action.clone(), expected.clone()])?
     if (parse_count(pid) ?? 0) == 0 { fail std.sys.io(.Invalid, "launcher") }
-    std.sys.Fs.write_atomic("${cfg.root}/release", "$name:$action:$pid")?
+    State.write(cfg.root, "release", "$name:$action:$pid")?
 }
 
-priv fn worker(cfg: Config, name: str, action: str, expected: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+priv fn worker(cfg: Config, name: str, action: str, expected: str) needs { State, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let root = cfg.root
     let lock = std.sys.Fs.lock_path("$root/tasks")?
     defer std.sys.Fs.Lock.release(move lock)
     let prefix = "$name:$action:"
-    if (std.sys.Fs.read_text("$root/release") ?? "") != "$prefix${std.sys.Process.pid()}" || !managed(cfg, name) {
+    if (State.read(root, "release") ?? "") != "$prefix${std.sys.Process.pid()}" || !managed(cfg, name) {
         fail std.sys.io(.Denied, "dispatch")
     }
     errdefer {
-        std.sys.Fs.write_atomic("$root/release", "${prefix}failed") ?? ()
-        if marked("$root/alerts") { notify_failure(cfg, name, "operation-failed") ?? () }
+        State.write(root, "release", "${prefix}failed") ?? ()
+        if marked(root, "alerts") { notify_failure(cfg, name, "operation-failed") ?? () }
     }
-    deploy(cfg, name, action == "rollback", expected)?
-    if !expected.is_empty() { std.sys.Fs.write_atomic("$root/units/$name.delivery", expected)? }
-    std.sys.Fs.write_atomic("$root/release", "${prefix}succeeded")?
+    if action == "backup" { backup(cfg, name)? }
+    else { deploy(cfg, name, action == "rollback", expected)? }
+    if !expected.is_empty() { State.write(root, "units/$name.delivery", expected)? }
+    State.write(root, "release", "${prefix}succeeded")?
 }
 
-pub fn release_worker(cfg: Config) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn job_worker(cfg: Config) -> u8 needs { State, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let name = std.sys.Env.arg(1) ?? return 1
     let op = std.sys.Env.arg(2) ?? return 1
     worker(cfg, name, op, std.sys.Env.arg(3) ?? "") ?? return 1

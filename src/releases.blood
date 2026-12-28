@@ -7,14 +7,14 @@ pub fn commit_id(id: str) -> bool {
     true
 }
 
-pub fn deploy(cfg: Config, name: str, rollback: bool, expected: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+pub fn deploy(cfg: Config, name: str, rollback: bool, expected: str) needs { State, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let app = "${cfg.root}/apps/$name"
-    let last = "${cfg.root}/units/$name.previous"
+    let last = "units/$name.previous"
     if !(std.sys.Fs.stat("$app/.git")?.kind is .Dir) { fail std.sys.io(.Invalid, "checkout") }
     let dirty = invoke("git", ["-C", app.clone(), "status", "--porcelain"])?
     if !dirty.is_empty() { fail std.sys.io(.Invalid, "dirty") }
     let current = invoke("git", ["-C", app.clone(), "rev-parse", "HEAD"])?
-    let target = if rollback { std.sys.Fs.read_text(last) ?? "" } else {
+    let target = if rollback { State.read(cfg.root, last) ?? "" } else {
         execute("git", ["-C", app.clone(), "fetch", "--quiet", "origin", "refs/heads/main"])?
         invoke("git", ["-C", app.clone(), "rev-parse", "FETCH_HEAD"])?
     }
@@ -22,16 +22,16 @@ pub fn deploy(cfg: Config, name: str, rollback: bool, expected: str) needs { std
     if !commit_id(current) || !commit_id(target) || target == current { fail std.sys.io(.Invalid, "revision") }
     let build = "${cfg.root}/units/$name.build"
     let rebuild = std.sys.Fs.exists(build)?
-    let previous = std.sys.Fs.read_text(last) ?? ""
+    let previous = State.read(cfg.root, last) ?? ""
     execute("git", ["-C", app.clone(), "checkout", "--quiet", "--detach", target.clone()])?
     errdefer {
         execute("git", ["-C", app.clone(), "checkout", "--quiet", "--detach", current.clone()]) ?? ()
         if rebuild { execute(build, [app.clone()]) ?? () }
-        std.sys.Fs.write_atomic(last, previous) ?? ()
+        State.write(cfg.root, last, previous) ?? ()
         control(cfg, name, "restart") ?? ()
     }
     if rebuild { execute(build, [app.clone()])? }
-    std.sys.Fs.write_atomic(last, current)?
+    State.write(cfg.root, last, current)?
     control(cfg, name, "restart")?
 }
 

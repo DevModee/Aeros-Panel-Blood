@@ -4,6 +4,7 @@ import hmac
 import http.client
 import http.server
 import ssl
+import sqlite3
 import threading
 import json
 import os
@@ -258,6 +259,13 @@ with tempfile.TemporaryDirectory() as tmp:
         action("publish")
         assert json.loads(request("/api/status", auth=False)[0]) == [{"name": "demo", "state": "active"}]
         action("backup")
+        wait_job()
+        with sqlite3.connect(root / "panel.db") as db:
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            saved = dict(db.execute("SELECT key,value FROM state"))
+            assert saved["release"] == "demo:backup:succeeded"
+            assert saved["public"] == "on" and saved["admin"].startswith("admin:")
+            assert password not in (root / "panel.db").read_bytes().decode(errors="ignore")
         action("daily")
         run("env", "AEROS_DAILY=1", binary)
         archives = list((root / "archives").glob("*.tar.gz"))
