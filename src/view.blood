@@ -60,7 +60,7 @@ pub fn show_seconds(s: u64) -> str {
 
 pub fn show_micros(us: u64) -> str { "${us / 1000}.${two(us % 1000 / 10)} ms" }
 
-priv const VERSION: str = "v0.4.0"
+priv const VERSION: str = "v0.4.1"
 
 // Lucide icons (ISC), the set the Node.js panel uses.
 priv const ICON_TERMINAL: str = "<svg class=i viewBox=\"0 0 24 24\" aria-hidden=true><path d=\"M12 19h8M4 17l6-6-6-6\"/></svg>"

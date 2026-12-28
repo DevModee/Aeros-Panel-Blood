@@ -89,6 +89,9 @@ test "operator routes are disabled by default and protected in operator mode" {
             assert http.call(.Post, "/manage", "", "action=backup&name=demo").status == code
             assert http.call(.Get, "/api/health").status == 200
             if enabled {
+                let login = http.call(.Get, "/login")
+                assert std.text.from_utf8_lossy(login.body.as_bytes()).contains("href=/favicon.svg")
+                assert http.call(.Get, "/favicon.svg").status == 200
                 assert http.call(.Get, "/api/services").status == 401
                 assert http.call(.Get, "/api/status").status == 404
             }

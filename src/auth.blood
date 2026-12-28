@@ -60,7 +60,7 @@ pub fn allow_login(mut s: Session, now: u64) -> bool {
 }
 
 pub fn login_screen(code: u16, message: str) -> http.Response {
-    let html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Sign in | AerosPanel</title><link rel=stylesheet href=/style.css><main class=signin><section class=card><img src=/logo.svg width=48 alt=Aeros><h3>Operator login</h3><form method=post action=/login><input required name=username autocomplete=username placeholder=Username><input required type=password name=password autocomplete=current-password placeholder=Password><button class=go>Sign in</button></form><p role=alert>$message</p></section></main>"
+    let html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Sign in | AerosPanel</title><link rel=icon href=/favicon.svg type=image/svg+xml><link rel=stylesheet href=/style.css><main class=signin><section class=card><img src=/logo.svg width=48 alt=Aeros><h3>Operator login</h3><form method=post action=/login><input required name=username autocomplete=username placeholder=Username><input required type=password name=password autocomplete=current-password placeholder=Password><button class=go>Sign in</button></form><p role=alert>$message</p></section></main>"
     http.Response.text(code, html).with_content_type("text/html; charset=utf-8")
 }
 
