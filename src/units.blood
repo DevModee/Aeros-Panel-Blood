@@ -1,0 +1,130 @@
+/// User services only. Host-wide services remain on the read-only allowlist.
+namespace aeros
+
+pub fn project_name(name: str) -> bool {
+    valid_service_name(name) && !reserved_service_name(name) && name.len() <= 48 &&
+        !name.contains("..") && !name.ends_with(".service") && name == std.text.ascii_lower_str(name)
+}
+
+pub fn env_lines(text: str) -> bool {
+    if text.len() > 3000 { return false }
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let fields = line.split("=")
+        if fields.len() != 2 { return false }
+        let key = fields[0]
+        if !key.starts_with("APP_") && key != "PORT" && key != "NODE_ENV" { return false }
+        for i in 0..key.len() {
+            let c = key.byte(i)
+            if c != '_' && !std.text.is_ascii_alnum(c) { return false }
+        }
+        for i in 0..fields[1].len() {
+            let c = fields[1].byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '_' && c != '.' && c != '-' && c != '/' && c != ':' { return false }
+        }
+    }
+    true
+}
+
+pub fn invoke(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 90_000_000_000
+    cmd.stderr = .Null
+    let output = std.sys.Process.run(cmd) ?? fail std.sys.io(.Invalid, program)
+    output.stdout.trim().clone()
+}
+
+pub fn execute(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = invoke(program, args)?
+}
+
+pub fn unit_text(cfg: Config, name: str, kind: str) -> str {
+    if !project_name(name) { return "" }
+    let root = cfg.root
+    let dir = "$root/apps/$name"
+    let bin = match kind {
+        "node" => "/usr/bin/node",
+        "python" => "/usr/bin/python3",
+        "native" => "$dir/server",
+        _ => return "",
+    }
+    let args = if kind == "node" { "server.js" } else if kind == "python" { "-u server.py" } else { "" }
+    if cfg.init is .Systemd {
+        return "[Unit]\nDescription=Aeros $name\n[Service]\nWorkingDirectory=$dir\nEnvironmentFile=-$root/units/$name.env\nExecStart=$bin $args\nRestart=on-failure\nStandardOutput=append:$root/units/$name.log\nStandardError=inherit\n[Install]\nWantedBy=default.target\n"
+    }
+    if !(cfg.init is .OpenRc) { return "" }
+    "#!/sbin/openrc-run\nif [ -f $root/units/$name.env ]; then\n  set -a\n  . $root/units/$name.env\n  set +a\nfi\ndirectory=$dir\ncommand=$bin\ncommand_args=\"$args\"\ncommand_background=yes\npidfile=$root/runtime/ab-$name.pid\noutput_log=$root/units/$name.log\nerror_log=$root/units/$name.log\n"
+}
+
+pub fn unit_path(cfg: Config, name: str) -> str {
+    if cfg.init is .Systemd { "${cfg.root}/units/ab-$name.service" } else { "${cfg.root}/config/rc/init.d/ab-$name" }
+}
+
+pub fn managed(cfg: Config, name: str) -> bool needs { std.sys.Fs } {
+    !cfg.root.is_empty() && project_name(name) && (std.sys.Fs.exists(unit_path(cfg, name)) ?? false)
+}
+
+pub fn control(cfg: Config, name: str, action: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let allowed: Vec<str> = ["start", "stop", "restart", "enable", "disable"]
+    if !project_name(name) || !allowed.contains(action) {
+        fail std.sys.io(.Invalid, "action")
+    }
+    if cfg.init is .Systemd {
+        execute("systemctl", ["--user", action.clone(), "ab-$name.service"])?
+    } else if cfg.init is .OpenRc {
+        if action == "enable" || action == "disable" {
+            let op = if action == "enable" { "add" } else { "del" }
+            execute("rc-update", ["--user", op, "ab-$name", "default"])?
+        } else {
+            execute("rc-service", ["--user", "ab-$name", action.clone()])?
+        }
+    } else { fail std.sys.io(.Invalid, "init") }
+}
+
+pub fn create_unit(cfg: Config, name: str, kind: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let text = unit_text(cfg, name, kind)
+    if text.is_empty() || managed(cfg, name) { fail std.sys.io(.Invalid, "template") }
+    let app = std.sys.Fs.stat("${cfg.root}/apps/$name")?
+    if !(app.kind is .Dir) { fail std.sys.io(.Invalid, "app") }
+    let path = unit_path(cfg, name)
+    std.sys.Fs.write_atomic(path, text)?
+    errdefer std.sys.Fs.remove(path) ?? ()
+    if cfg.init is .OpenRc { execute("chmod", ["700", path.clone()])? }
+    else {
+        execute("systemctl", ["--user", "link", path.clone()])?
+        execute("systemctl", ["--user", "daemon-reload"])?
+    }
+}
+
+pub fn remove_unit(cfg: Config, name: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    control(cfg, name, "stop")?
+    if cfg.init is .Systemd || (std.sys.Fs.exists("${cfg.root}/config/rc/runlevels/default/ab-$name") ?? false) {
+        control(cfg, name, "disable")?
+    }
+    std.sys.Fs.remove(unit_path(cfg, name))?
+    if cfg.init is .Systemd { execute("systemctl", ["--user", "daemon-reload"])? }
+}
+
+pub fn managed_names(cfg: Config) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list("${cfg.root}/apps") ?? [] {
+        if entry.kind is .Dir && managed(cfg, entry.name) { names.push(entry.name.clone()) }
+    }
+    names
+}
+
+pub fn user_row(cfg: Config, name: str) -> ServiceRow needs { std.sys.Fs, std.sys.Process } {
+    if cfg.init is .Systemd {
+        let raw = invoke("systemctl", ["--user", "show", "--property=LoadState,ActiveState,MemoryCurrent,CPUUsageNSec", "ab-$name.service"]) ?? ""
+        return parse_systemctl_show(raw, [name.clone()])[0].clone()
+    }
+    let row = ServiceRow { name: name.clone(), state: "inactive" }
+    let pid = parse_count(std.sys.Fs.read_text("${cfg.root}/runtime/ab-$name.pid") ?? "") ?? return row
+    row.state = "crashed"
+    let process = parse_proc_stat(std.sys.Fs.read_text("/proc/$pid/stat") ?? "") ?? return row
+    row.state = "active"
+    row.cpu_ms = .Some(process.cpu_ticks * 10)
+    row.memory_bytes = kb_field(std.sys.Fs.read_text("/proc/$pid/status") ?? "", "VmRSS")
+    row
+}

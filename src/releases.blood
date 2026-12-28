@@ -1,0 +1,67 @@
+/// A checkout is provisioned by the operator. No URL or command comes from a browser.
+namespace aeros
+
+pub fn commit_id(id: str) -> bool {
+    if id.len() != 40 && id.len() != 64 { return false }
+    for i in 0..id.len() { if !std.enc.is_lower_hex_byte(id.byte(i)) { return false } }
+    true
+}
+
+pub fn deploy(cfg: Config, name: str, rollback: bool) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let app = "${cfg.root}/apps/$name"
+    let last = "${cfg.root}/units/$name.previous"
+    if !(std.sys.Fs.stat("$app/.git")?.kind is .Dir) { fail std.sys.io(.Invalid, "checkout") }
+    let dirty = invoke("git", ["-C", app.clone(), "status", "--porcelain"])?
+    if !dirty.is_empty() { fail std.sys.io(.Invalid, "dirty") }
+    let current = invoke("git", ["-C", app.clone(), "rev-parse", "HEAD"])?
+    let target = if rollback { std.sys.Fs.read_text(last) ?? "" } else {
+        execute("git", ["-C", app.clone(), "fetch", "--quiet", "origin", "refs/heads/main"])?
+        invoke("git", ["-C", app.clone(), "rev-parse", "FETCH_HEAD"])?
+    }
+    if !commit_id(current) || !commit_id(target) || target == current { fail std.sys.io(.Invalid, "revision") }
+    std.sys.Fs.write_atomic(last, current)?
+    execute("git", ["-C", app.clone(), "checkout", "--quiet", "--detach", target.clone()])?
+    errdefer {
+        execute("git", ["-C", app.clone(), "checkout", "--quiet", "--detach", current.clone()]) ?? ()
+        control(cfg, name, "restart") ?? ()
+    }
+    control(cfg, name, "restart")?
+}
+
+pub fn backup(cfg: Config, name: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let stamp = std.sys.Clock.wall().ns
+    let path = "${cfg.root}/archives/$name-$stamp.tar.gz"
+    let tmp = "$path.part"
+    errdefer std.sys.Fs.remove(tmp) ?? ()
+    execute("tar", ["-czf", tmp.clone(), "-C", "${cfg.root}/apps", name.clone()])?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+pub fn domain_ok(domain: str) -> bool {
+    if domain.len() > 253 || !domain.contains(".") { return false }
+    for label in domain.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            if label.byte(i) != '-' && !std.text.is_ascii_alnum(label.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+/// The Caddyfile must import this directory. Restore the previous file on validation or reload failure.
+pub fn set_domain(cfg: Config, name: str, domain: str, port: u64, remove: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "${cfg.root}/domains/$name.caddy"
+    let main = "${cfg.root}/Caddyfile"
+    let old = std.sys.Fs.read_text(path) ?? ""
+    if remove { std.sys.Fs.remove(path)? } else {
+        if !domain_ok(domain) || port == 0 || port > 65535 || port == cfg.port.to_u64() {
+            fail std.sys.io(.Invalid, "domain")
+        }
+        std.sys.Fs.write_atomic(path, "$domain {\n  reverse_proxy 127.0.0.1:$port\n}\n")?
+    }
+    errdefer {
+        if old.is_empty() { std.sys.Fs.remove(path) ?? () } else { std.sys.Fs.write_atomic(path, old) ?? () }
+    }
+    execute("caddy", ["validate", "--config", main.clone()])?
+    execute("caddy", ["reload", "--config", main.clone()])?
+}
