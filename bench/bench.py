@@ -89,12 +89,17 @@ def start(command, port, path):
     if status(port, path):
         sys.exit(f"port {port} is already in use")
     began = time.perf_counter()
-    child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    while status(port, path) != 200:
-        if child.poll() is not None or time.perf_counter() - began > 30:
-            stop(child)
-            sys.exit("the server did not answer 200")
-        time.sleep(0.0005)
+    env = os.environ.copy()
+    env.pop("BENCH_LOGIN", None)
+    child = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        while status(port, path) != 200:
+            if child.poll() is not None or time.perf_counter() - began > 30:
+                sys.exit("the server did not answer 200")
+            time.sleep(0.0005)
+    except BaseException:
+        stop(child)
+        raise
     return child, (time.perf_counter() - began) * 1000
 
 
@@ -152,4 +157,5 @@ def main():
     }))
 
 
-main()
+if __name__ == "__main__":
+    main()
