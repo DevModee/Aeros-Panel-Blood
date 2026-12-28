@@ -1,0 +1,33 @@
+/// Size of the root filesystem, asked to the kernel directly. Running `df` for it would start a
+/// process on every page.
+namespace aeros
+
+pub service Disk {
+    fn root() -> Option<Usage>;
+}
+
+/// The first eight words of `struct statvfs` are the same on 64-bit glibc and musl.
+@repr(C)
+pub struct StatvfsBuf {
+    bsize: u64
+    frsize: u64
+    blocks: u64
+    bfree: u64
+    rest: [u64; 12]
+}
+
+pub extern service StatvfsSys {
+    @target(os: "linux") fn statvfs(path: std.ffi.CStr, mut buf: StatvfsBuf) -> i32 fails { std.os.Errno } = "statvfs";
+}
+
+pub layer Disk.Live: Disk needs { StatvfsSys } {
+    fn root() -> Option<Usage> { statvfs_root() }
+}
+
+priv fn statvfs_root() -> Option<Usage> needs { StatvfsSys } {
+    if !(std.os.target() is .Linux) { return .None }
+    let buf = StatvfsBuf { bsize: 0, frsize: 0, blocks: 0, bfree: 0, rest: [0; 12] }
+    let done = (try StatvfsSys.statvfs(c"/", mut buf)).ok()
+    if done is .None || buf.blocks == 0 { return .None }
+    .Some(Usage { total: buf.blocks * buf.frsize, used: (buf.blocks - buf.bfree) * buf.frsize })
+}

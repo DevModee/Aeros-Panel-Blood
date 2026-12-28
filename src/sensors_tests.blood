@@ -1,7 +1,15 @@
 namespace aeros
 
+pub layer Disk.Fixed: Disk {
+    fn root() -> Option<Usage> { .Some(Usage { total: 1000, used: 250 }) }
+}
+
+priv layer Disk.Missing: Disk {
+    fn root() -> Option<Usage> { .None }
+}
+
 test "sensors from an in-memory host" {
-    provide { std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.MemFs, Disk.Fixed } {
         put("/proc/stat", "cpu  1 0 1 8 0 0 0 0 0 0\ncpu0 1 0 1 8 0 0 0 0 0 0\n")?
         put("/proc/loadavg", "0.30 0.31 0.31 1/422 28832\n")?
         put("/proc/meminfo", "MemTotal: 1000 kB\nMemAvailable: 400 kB\n")?
@@ -14,6 +22,8 @@ test "sensors from an in-memory host" {
             load_1m: .Some("0.30"),
             memory_total: .Some(1_024_000),
             memory_used: .Some(614_400),
+            disk_total: .Some(1000),
+            disk_used: .Some(250),
             temperature_millic: .Some(44_000),
             uptime_s: .Some(335_000),
         }
@@ -29,13 +39,13 @@ test "the thermal zone wins over hwmon" {
 }
 
 test "a host that reports nothing yields nothing" {
-    provide { std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.MemFs, Disk.Missing } {
         assert read_sensors(.Unknown, .None, read_cpu_ticks()) == Sensors {}
     }
 }
 
 test "a laptop battery is read, a mains adapter is not" {
-    provide { std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.MemFs, Disk.Fixed } {
         put("/sys/class/power_supply/AC/online", "1\n")?
         put("/sys/class/power_supply/BAT0/capacity", "98\n")?
         put("/sys/class/power_supply/BAT0/status", "Not charging\n")?
