@@ -46,6 +46,29 @@ def action(op, value="", code=303, name="demo"):
     return request("/manage", dict(action=op, name=name, name2=name, value=value), code)[0]
 
 
+def check_terminal():
+    headers = {"Origin": "http://127.0.0.1:17083", "X-Aeros-Terminal": "open"}
+    path = "/api/terminal"
+    request(path, dict(action="open"), 403)
+    request(path, dict(action="open"), 403, headers)
+    request(path, dict(action="open"), 403, dict(headers, Origin="http://example.org"))
+    headers["X-Aeros-Terminal"] = request(path, dict(action="open", value=password), headers=headers)[0]
+    request(path, dict(action="read"), 403, {"Origin": headers["Origin"]})
+    request(path, dict(action="line", value="echo bad\nnext"), 400, headers)
+    request(path, dict(action="line", value="a=hello"), 204, headers)
+    request(path, dict(action="line", value='echo "$a world"'), 204, headers)
+    for _ in range(30):
+        if "hello world" in request(path, dict(action="read"), headers=headers)[0]:
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError("no terminal output")
+    request(path, dict(action="interrupt"), 204, headers)
+    request(path, dict(action="close"), 204, headers)
+    request(path, dict(action="read"), 403, headers)
+    print("Interactive terminal and origin checks passed")
+
+
 def wait_job(expected="succeeded"):
     for _ in range(160):
         state = request("/api/job")[0]
@@ -140,6 +163,8 @@ with tempfile.TemporaryDirectory() as tmp:
     commit("first")
     app = root / "apps/demo"
     run("git", "clone", "-q", origin, app)
+    if shutil.which("tmux"):
+        os.environ["AEROS_TERMINAL"] = "1"
     panel = subprocess.Popen([binary])
     cookie = ""
     try:
@@ -151,6 +176,8 @@ with tempfile.TemporaryDirectory() as tmp:
         _, response = request("/login", dict(username="admin", password=password), 303)
         cookie = response.getheader("Set-Cookie").split(";")[0]
         assert ("[Service]" if systemd else "openrc-run") in action("preview", "python", 200)
+        if shutil.which("tmux"):
+            check_terminal()
         action("start", name="sshd", code=400)
         action("create", "python")
         action("env", "APP_X=$(id)", 409)

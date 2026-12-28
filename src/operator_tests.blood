@@ -52,6 +52,8 @@ test "operator routes are disabled by default and protected in operator mode" {
         let cfg = Config { init: .OpenRc, root: if enabled { "/private" } else { "" } }
         provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.Clock.Live, Loopback.Canned, Disk.Fixed, Panel(move cfg, CpuMemory { ticks: .None }) } {
             let code: u16 = if enabled { 401 } else { 403 }
+            assert http.call(.Get, "/api/job").status == code
+            assert http.call(.Post, "/api/terminal").status == code
             assert http.call(.Get, "/manage").status == code
             assert http.call(.Post, "/manage", "", "action=backup&name=demo").status == code
             assert http.call(.Get, "/api/health").status == 200

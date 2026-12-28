@@ -14,7 +14,7 @@ test "every view renders, with the demo label and the security headers" {
             let r = http.call(.Get, path)
             assert r.status == 200
             assert body_of(r).contains("SAMPLE DATA")
-            assert !body_of(r).contains("<script")
+            assert body_of(r).contains("<script defer src=/live.js>") == (path == "/projects")
             assert r.header("X-Frame-Options") == .Some("DENY")
             assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'")
         }
