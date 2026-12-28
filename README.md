@@ -15,9 +15,9 @@ A rewrite of [AerosPanel](https://github.com/DevModee/Aeros-Panel) in [Blood](ht
 
 </div>
 
-The [Linux x64 and ARM64 panel](src/) is written in Blood. Two [native C adapters](native/) expose SQLite and connect WebSockets to log readers and pseudo-terminals. GitHub Linguist currently counts the recognized source languages separately. The [32-bit x86 edition](compat/) is a separate Go port because Blood 0.0.25 lacks a Linux i686 target.
+The [Linux x64 and ARM64 panel](src/) is written in Blood. The [native C adapters](native/) handle SQLite, idle memory release and WebSocket connections to log readers and pseudo-terminals. GitHub Linguist currently counts the recognized source languages separately. The [32-bit x86 edition](compat/) is a separate Go port because Blood 0.0.25 lacks a Linux i686 target.
 
-Version 0.5.0 manages user services, deploys and rolls back Git revisions, archives apps in the background and configures Caddy. Projects follows live logs over WebSocket. The optional web terminal runs interactive editors such as `vi`. [Set up operator mode](docs/operations.md) to enable authentication and writes. The default is read-only.
+Version 0.5.1 manages user services, deploys and rolls back Git revisions, archives apps in the background and configures Caddy. Projects follows live logs over WebSocket. The optional web terminal runs interactive editors such as `vi`. [Set up operator mode](docs/operations.md) to enable authentication and writes. The default is read-only.
 
 The operator keeps settings and job status in a private SQLite database. The Blood build imports the previous flat-file settings on first start. It supports one active admin session. The production Node database has a different schema.
 
@@ -26,12 +26,12 @@ The operator keeps settings and job status in a private SQLite database. The Blo
 As a non-root user with curl, sha256sum and standard Unix tools, run:
 
 ```sh
-curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/DevModee/Aeros-Panel-Blood/v0.5.0/install.sh | sh
+curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/DevModee/Aeros-Panel-Blood/v0.5.1/install.sh | sh
 ```
 
 [Inspect the installer](install.sh) before running it. It verifies a pinned SHA-256, installs to `~/.local/bin/aeros` and refuses to replace an existing file. Run `"$HOME/.local/bin/aeros"` for local read-only mode. For an admin account follow [operator setup](docs/operations.md). No Python is needed to install the binary or initialize the account.
 
-[Download the binaries and SHA256SUMS](https://github.com/DevModee/Aeros-Panel-Blood/releases/tag/v0.5.0). Windows is a read-only demo. Verify the complete download with `sha256sum -c SHA256SUMS` or use `Get-FileHash -Algorithm SHA256 .\aeros.exe` on Windows.
+[Download the binaries and SHA256SUMS](https://github.com/DevModee/Aeros-Panel-Blood/releases/tag/v0.5.1). Windows is a read-only demo. Verify the complete download with `sha256sum -c SHA256SUMS` or use `Get-FileHash -Algorithm SHA256 .\aeros.exe` on Windows.
 
 | Platform | Download | Implementation |
 | --- | --- | --- |
@@ -45,6 +45,21 @@ The installer selects the Linux build using `uname -m`. On an existing installat
 The [Ubuntu verification run](https://github.com/DevModee/Aeros-Panel-Blood/actions/runs/52213284503) exercised a real ARM64 runner and an x86-64 runner. The i386 executable ran on 64-bit kernels with 32-bit compatibility on both Ubuntu and Alpine. A physical 32-bit-only CPU remains untested.
 
 The 32-bit edition has a smaller dashboard and a different API. It shares the terminal client, log streaming, SQLite settings, service templates, background backups and Git operations. It uses a Go runtime with garbage collection. It requires `127.0.0.1` as the host and an explicit port for the local HTTP monitor. Use a fresh workspace. The screenshots, performance results, detailed API and hardware views below describe the Blood build.
+
+## Measurements for 0.5.1
+
+Celeron J3160, Alpine 3.25.0, Linux x64 operator, December 28, 2026 in Argentina. The same [sequential benchmark](bench/bench.py) recorded **640 KiB RSS after 10 seconds idle** (2,692 KiB on 0.5.0), including 196 KiB anonymous memory (previously 328 KiB). The executable is 2,853,216 bytes. Median startup took 7.6 ms over 20 starts. RSS reached 1,612 KiB after login and 1,668 KiB immediately after 1,000 sensor requests. [Raw run](bench/operator-0.5.1-2026-12-28.jsonl)
+
+After five seconds without an HTTP request or an open stream, the Linux Blood build closes SQLite and asks Linux to drop clean code and asset pages from the process resident set with `MADV_DONTNEED`. The one-shot cleanup thread then exits. Session state stays in memory. The kernel may keep file pages cached. A reduction in process RSS does not imply an equal reduction in system or cgroup usage.
+
+We also measured three cycles after login, loading Dashboard, Operations, the terminal bundle, Projects, Monitor and sensors. Each cycle waits ten seconds and reads a known SQLite job through the same authenticated session.
+
+| x64 version | RSS after loading pages | RSS after idle | Anonymous memory after idle | First job read, median |
+| --- | ---: | ---: | ---: | ---: |
+| [0.5.0](bench/resume-0.5.0-2026-12-28.jsonl) | 2,904 KiB | 2,904 KiB | 412 KiB | 1.878 ms |
+| [0.5.1](bench/resume-0.5.1-2026-12-28.jsonl) | 2,984 to 2,988 KiB | 728 KiB | 284 KiB | 2.292 ms |
+
+The first job read reopened SQLite and returned the process to 2,856 KiB RSS. The [stress run](bench/stress-0.5.1-2026-12-28.jsonl) had zero errors over 8,000 requests. With 64 clients it served 1,410.5 successful requests per second with p95 of 47.01 ms. Peak sampled sensor RSS was 2,960 KiB and peak login RSS was 19,088 KiB. The stress script samples its initial RSS after just two seconds, before cleanup. These are separate workloads. Open terminals, log readers, background jobs, the browser and other architectures have different costs. The Go edition is unchanged.
 
 ## Measurements for 0.5.0
 
@@ -72,13 +87,14 @@ On the same Celeron J3160 with Alpine 3.25.0 on December 27, 2026 (Argentina), t
 
 The highest process RSS high-water mark was **17,232 KiB (16.83 MiB)** during scrypt login. The sensor column samples the panel's `smaps_rollup` about every 10 ms after authentication and may miss short spikes. Each level uses a fresh process, one login and a shared cookie. Each client requests `/api/sensors` over a fresh loopback connection, then waits for the response. The Python client shares the machine. Builds, terminal sessions and backup processes are outside this workload. [Raw stress results](bench/stress-0.4.1-2026-12-27.jsonl).
 
-## Reproduce the 0.5.0 measurements
+## Reproduce the 0.5.1 measurements
 
 Run the stress test as a regular Linux user. It creates a temporary operator workspace and uses four consecutive ports. For the sequential run, use the operator environment and password described below.
 
 ```sh
+python3 bench/resume.py ./dist/aeros-linux-x64 --port 17140
 python3 bench/stress.py ./dist/aeros-linux-x64 --port 17130
-AEROS_SERVICES=samba,crond AEROS_PORT=17134 BENCH_LOGIN="admin:$PW" python3 bench/bench.py blood-0.5.0 17134 /api/health /api/sensors 20 -- ./dist/aeros-linux-x64
+AEROS_SERVICES=samba,crond AEROS_PORT=17134 BENCH_LOGIN="admin:$PW" python3 bench/bench.py blood-0.5.1 17134 /api/health /api/sensors 20 -- ./dist/aeros-linux-x64
 ```
 
 ## Earlier comparison with the Node.js panel (0.3.0)

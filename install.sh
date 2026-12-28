@@ -3,8 +3,8 @@
 set -eu
 umask 077
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64|Linux-amd64) arch=x64; digest=2d7146ba51d467ac31acc3cdfa96c8817ac80cbf307ba602ccd11608a705d82a ;;
-    Linux-aarch64|Linux-arm64) arch=arm64; digest=511988c79ff9e28529c4c6f78b7080e11e1f4e18c6e9dce690e34dc7ef7c9915 ;;
+    Linux-x86_64|Linux-amd64) arch=x64; digest=35fdb1e5b17e91ae883b220729171552eda28863cd60e58dc6de17466a661312 ;;
+    Linux-aarch64|Linux-arm64) arch=arm64; digest=f3e36e8bfda923408fde12c4d2b21d33bb0feff3aec1c1c7534dfe6cf9c18786 ;;
     Linux-i386|Linux-i486|Linux-i586|Linux-i686)
         echo "Installing the x86 32-bit compatibility edition (Go)."
         arch=386; digest=2b19d65314fc5462bb93648b1ed236fadd74c055b8a9ab87ce5f072cc69d8b93 ;;
@@ -17,7 +17,7 @@ mkdir -p "$dir"
 tmp=$(mktemp -d "$dir/.aeros.XXXXXXXX")
 trap 'rm -f "$tmp/candidate"; rmdir "$tmp"' EXIT
 trap 'exit 1' INT TERM HUP
-url=https://github.com/DevModee/Aeros-Panel-Blood/releases/download/v0.5.0/aeros-linux-$arch
+url=https://github.com/DevModee/Aeros-Panel-Blood/releases/download/v0.5.1/aeros-linux-$arch
 curl -q -fsSL --proto '=https' --proto-redir '=https' "$url" -o "$tmp/candidate"
 echo "$digest  $tmp/candidate" | sha256sum -c -
 chmod 700 "$tmp/candidate"
