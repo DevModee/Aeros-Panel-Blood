@@ -22,6 +22,7 @@ pub layer State.Files: State needs { std.sys.Fs } {
 
 pub layer State.Live: State needs { StoreSys } {
     fn read(_root: str, key: str) -> str fails { std.sys.IoError } {
+        if !(std.os.target() is .Linux) { fail std.sys.io(.Invalid, "platform") }
         let buf: [u8; 8192] = [0; 8192]
         let n = StoreSys.get(key, mut buf)
         if n == -2 { fail std.sys.io(.NotFound, "state") }
@@ -29,6 +30,7 @@ pub layer State.Live: State needs { StoreSys } {
         std.text.from_utf8_lossy(buf[0..n.to_u64()])
     }
     fn write(_root: str, key: str, value: str) fails { std.sys.IoError } {
+        if !(std.os.target() is .Linux) { fail std.sys.io(.Invalid, "platform") }
         if StoreSys.put(key, value) != 0 { fail std.sys.io(.Invalid, "state") }
     }
 }
@@ -42,6 +44,7 @@ priv fn import_key(root: str, key: str) needs { std.sys.Fs, State } fails { std.
 
 /// Old files are kept intact for rollback. Import is idempotent until the version is committed.
 pub fn migrate(root: str) needs { std.sys.Fs, State, StoreSys } fails { std.sys.IoError } {
+    if !(std.os.target() is .Linux) { fail std.sys.io(.Invalid, "platform") }
     if StoreSys.open("$root/panel.db") != 0 { fail std.sys.io(.Invalid, "database") }
     let lock = std.sys.Fs.lock_path("$root/migration")?
     defer std.sys.Fs.Lock.release(move lock)
