@@ -35,6 +35,21 @@ static time_t now(void) {
     return ts.tv_sec;
 }
 
+extern void panel_activity(void);
+
+int panel_streaming(void) {
+    pthread_mutex_lock(&lock);
+    int busy=0;
+    for (int i=0;i<LIMIT;i++) {
+        if (slots[i].id && (slots[i].fd>=0 || now()<slots[i].expires)) {
+            busy=1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return busy;
+}
+
 uint64_t panel_stage(const char *source, size_t n, uint64_t seconds) {
     if (n < 3 || n >= sizeof slots[0].source || !seconds || memchr(source,0,n)) return 0;
     pthread_mutex_lock(&lock);
@@ -203,6 +218,7 @@ done:
     close(fd);
     s->id=0;
     pthread_mutex_unlock(&lock);
+    panel_activity();
     return NULL;
 }
 

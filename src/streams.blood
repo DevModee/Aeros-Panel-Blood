@@ -1,6 +1,7 @@
 namespace aeros
 
 pub extern service StreamSys {
+    @target(os: "linux") fn activity() = "panel_activity";
     @target(os: "linux") fn stage(source: [u8], seconds: u64) -> u64 = "panel_stage";
     @target(os: "linux") fn attach(id: u64, fd: i32) = "panel_attach";
     @target(os: "linux") fn revoke() = "panel_revoke";
@@ -29,6 +30,7 @@ pub layer Streams: http.Exchange needs { http.App, StreamSys } {
         let route = req.route_id()
         let r = http.App.handle(mut req)
         if !(std.os.target() is .Linux) { return .Reply(move r) }
+        StreamSys.activity()
         if (route == 15 || route == 16 || route == 17) && r.header("Set-Cookie") is .Some(_) {
             StreamSys.revoke()
         }
