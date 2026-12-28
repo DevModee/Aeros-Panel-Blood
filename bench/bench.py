@@ -61,14 +61,14 @@ def tree(root):
 
 
 def memory_kb(root):
-    rss = pss = private = 0
+    rss = pss = anonymous = 0
     for pid in tree(root):
         with open(f"/proc/{pid}/smaps_rollup") as f:
             for line in f:
                 if line.startswith("Rss:"): rss += int(line.split()[1])
                 if line.startswith("Pss:"): pss += int(line.split()[1])
-                if line.startswith("Private_Dirty:"): private += int(line.split()[1])
-    return rss, pss, private
+                if line.startswith("Anonymous:"): anonymous += int(line.split()[1])
+    return rss, pss, anonymous
 
 
 def threads(root):
@@ -117,7 +117,7 @@ def main():
         time.sleep(0.05)
     child, _ = start(command, port, path)
     time.sleep(SETTLE_S)
-    rss, pss, dirty = memory_kb(child.pid)
+    rss, pss, anonymous = memory_kb(child.pid)
     idle_threads = threads(child.pid)
     before = cpu_ticks(child.pid)
     time.sleep(SETTLE_S)
@@ -132,19 +132,19 @@ def main():
             sys.exit(f"{work} did not answer 200")
         took.append((time.perf_counter() - began) * 1000)
     work_cpu = (cpu_ticks(child.pid) - before) / TICKS * 1000 / REQUESTS
-    after_rss, after_pss, after_dirty = memory_kb(child.pid)
+    after_rss, after_pss, after_anonymous = memory_kb(child.pid)
     stop(child)
     took.sort()
     print(json.dumps({
         "name": name, "runs": runs,
         "start_ms_median": round(statistics.median(times), 1),
         "start_ms_min": round(min(times), 1), "start_ms_max": round(max(times), 1),
-        "idle_rss_kb": rss, "idle_pss_kb": pss, "idle_private_dirty_kb": dirty,
+        "idle_rss_kb": rss, "idle_pss_kb": pss, "idle_anonymous_kb": anonymous,
         "idle_threads": idle_threads, "idle_cpu_percent": round(idle_cpu, 2),
         "work": work, "requests": REQUESTS,
         "work_ms_median": round(statistics.median(took), 2), "work_ms_p99": round(took[int(REQUESTS * 0.99)], 2),
         "work_cpu_ms_per_request": round(work_cpu, 2),
-        "rss_kb_after_work": after_rss, "pss_kb_after_work": after_pss, "private_dirty_kb_after_work": after_dirty,
+        "rss_kb_after_work": after_rss, "pss_kb_after_work": after_pss, "anonymous_kb_after_work": after_anonymous,
     }))
 
 
