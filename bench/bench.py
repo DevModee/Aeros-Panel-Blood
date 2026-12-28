@@ -92,6 +92,7 @@ def start(command, port, path):
     child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     while status(port, path) != 200:
         if child.poll() is not None or time.perf_counter() - began > 30:
+            stop(child)
             sys.exit("the server did not answer 200")
         time.sleep(0.0005)
     return child, (time.perf_counter() - began) * 1000
@@ -116,31 +117,34 @@ def main():
         stop(child)
         time.sleep(0.05)
     child, _ = start(command, port, path)
-    time.sleep(SETTLE_S)
-    rss, pss, anonymous = memory_kb(child.pid)
-    idle_threads = threads(child.pid)
-    before = cpu_ticks(child.pid)
-    time.sleep(SETTLE_S)
-    idle_cpu = (cpu_ticks(child.pid) - before) / TICKS / SETTLE_S * 100
+    try:
+        time.sleep(SETTLE_S)
+        rss, pss, anonymous = memory_kb(child.pid)
+        idle_threads = threads(child.pid)
+        before = cpu_ticks(child.pid)
+        time.sleep(SETTLE_S)
+        idle_cpu = (cpu_ticks(child.pid) - before) / TICKS / SETTLE_S * 100
 
-    headers = sign_in(port)
-    before = cpu_ticks(child.pid)
-    took = []
-    for _ in range(REQUESTS):
-        began = time.perf_counter()
-        if status(port, work, headers) != 200:
-            sys.exit(f"{work} did not answer 200")
-        took.append((time.perf_counter() - began) * 1000)
-    work_cpu = (cpu_ticks(child.pid) - before) / TICKS * 1000 / REQUESTS
-    after_rss, after_pss, after_anonymous = memory_kb(child.pid)
-    stop(child)
+        headers = sign_in(port)
+        login_rss, _, _ = memory_kb(child.pid)
+        before = cpu_ticks(child.pid)
+        took = []
+        for _ in range(REQUESTS):
+            began = time.perf_counter()
+            if status(port, work, headers) != 200:
+                sys.exit(f"{work} did not answer 200")
+            took.append((time.perf_counter() - began) * 1000)
+        work_cpu = (cpu_ticks(child.pid) - before) / TICKS * 1000 / REQUESTS
+        after_rss, after_pss, after_anonymous = memory_kb(child.pid)
+    finally:
+        stop(child)
     took.sort()
     print(json.dumps({
         "name": name, "runs": runs,
         "start_ms_median": round(statistics.median(times), 1),
         "start_ms_min": round(min(times), 1), "start_ms_max": round(max(times), 1),
         "idle_rss_kb": rss, "idle_pss_kb": pss, "idle_anonymous_kb": anonymous,
-        "idle_threads": idle_threads, "idle_cpu_percent": round(idle_cpu, 2),
+        "rss_kb_after_login": login_rss, "idle_threads": idle_threads, "idle_cpu_percent": round(idle_cpu, 2),
         "work": work, "requests": REQUESTS,
         "work_ms_median": round(statistics.median(took), 2), "work_ms_p99": round(took[int(REQUESTS * 0.99)], 2),
         "work_cpu_ms_per_request": round(work_cpu, 2),
