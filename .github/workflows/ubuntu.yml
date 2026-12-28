@@ -1,0 +1,49 @@
+name: Ubuntu user services
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to test
+        required: true
+        type: string
+      sha256:
+        description: Expected Linux binary digest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          gh release download "$TAG" -p aeros-linux-x64
+          echo "$DIGEST  aeros-linux-x64" | sha256sum -c -
+          chmod 700 aeros-linux-x64
+      - name: Run an isolated user service and exercise the operator UI
+        run: |
+          cat /etc/os-release | head -2
+          test "$(cat /proc/1/comm)" = systemd
+          systemctl --version | head -1
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          if ! test -S "$XDG_RUNTIME_DIR/bus"; then
+            sudo systemctl start "user@$(id -u).service"
+          fi
+          systemctl --user show-environment >/dev/null
+          command -v tmux
+          python3 tools/smoke.py ./aeros-linux-x64
+          test "$(systemctl --user show ab-demo.service -p LoadState --value)" = not-found
